@@ -1,7 +1,11 @@
 import {
   AttendanceRecord,
   AttendanceSession,
+  ContinuousAssessmentConfig,
+  CourseworkAssignment,
   Student,
+  StudentAssignmentEvaluation,
+  StudentContinuousAssessmentMark,
   SubjectAssignment,
   User,
 } from '../types/attendance';
@@ -15,6 +19,10 @@ export interface DevPreviewDataset {
   students: Student[];
   sessions: AttendanceSession[];
   records: AttendanceRecord[];
+  courseworkAssignments: CourseworkAssignment[];
+  studentEvaluations: StudentAssignmentEvaluation[];
+  continuousAssessmentConfigs: ContinuousAssessmentConfig[];
+  continuousAssessmentMarks: StudentContinuousAssessmentMark[];
 }
 
 export function getDevPreviewRole(): DevPreviewRole | null {
@@ -66,8 +74,17 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
 
   const assignments: SubjectAssignment[] = [
     {
-      id: 'preview-asg-21011-theory',
+      id: 'preview-asg-21011-practical',
       subjectId: 'bteb-21011',
+      teacherId: teacherUser.id,
+      classId: 'class-cst-1',
+      part: 'practical',
+      academicYear: '2026-2027',
+      assignedAt: '2026-01-15',
+    },
+    {
+      id: 'preview-asg-25711-theory',
+      subjectId: 'bteb-25711',
       teacherId: teacherUser.id,
       classId: 'class-cst-1',
       part: 'theory',
@@ -75,8 +92,17 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
       assignedAt: '2026-01-15',
     },
     {
-      id: 'preview-asg-21011-practical',
-      subjectId: 'bteb-21011',
+      id: 'preview-asg-25911-theory',
+      subjectId: 'bteb-25911',
+      teacherId: teacherUser.id,
+      classId: 'class-cst-1',
+      part: 'theory',
+      academicYear: '2026-2027',
+      assignedAt: '2026-01-15',
+    },
+    {
+      id: 'preview-asg-25911-practical',
+      subjectId: 'bteb-25911',
       teacherId: teacherUser.id,
       classId: 'class-cst-1',
       part: 'practical',
@@ -241,6 +267,97 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     },
   ];
 
+  const courseworkAssignments: CourseworkAssignment[] = [
+    {
+      id: 'preview-cw-25911-t1',
+      title: 'Matrices & Determinants Problem Set',
+      description: 'Solve Cramer rule and matrix inverse problems.',
+      subjectId: 'bteb-25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      teacherId: teacherUser.id,
+      assignedDate: yesterday,
+      dueDate: today,
+      maxMarks: 20,
+      createdAt: `${yesterday}T10:00:00.000Z`,
+    },
+  ];
+
+  const studentEvaluations: StudentAssignmentEvaluation[] = [
+    {
+      id: 'eval-preview-cw-25911-t1-preview-stu-1',
+      courseworkId: 'preview-cw-25911-t1',
+      studentId: 'preview-stu-1',
+      subjectId: 'bteb-25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      status: 'graded',
+      marksObtained: 18,
+      evaluatedAt: `${today}T08:30:00.000Z`,
+      evaluatedBy: teacherUser.email,
+    },
+    {
+      id: 'eval-preview-cw-25911-t1-preview-stu-2',
+      courseworkId: 'preview-cw-25911-t1',
+      studentId: 'preview-stu-2',
+      subjectId: 'bteb-25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      status: 'graded',
+      marksObtained: 16,
+      evaluatedAt: `${today}T08:30:00.000Z`,
+      evaluatedBy: teacherUser.email,
+    },
+  ];
+
+  const continuousAssessmentConfigs: ContinuousAssessmentConfig[] = [
+    {
+      id: 'ca-cfg-1st__bteb-25911__TC',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      assessmentType: 'TC',
+      maxContinuousMarks: 60,
+      components: {
+        attendance: { enabled: true, weight: 10, maxMarks: 100 },
+        assignments: { enabled: true, weight: 20, maxMarks: 100 },
+        midExam: { enabled: true, weight: 30, maxMarks: 100 },
+        project: { enabled: true, weight: 40, maxMarks: 100 },
+      },
+      updatedAt: `${today}T08:00:00.000Z`,
+      updatedBy: adminUser.email,
+    },
+  ];
+
+  const continuousAssessmentMarks: StudentContinuousAssessmentMark[] = [
+    {
+      id: 'ca-mark-1st__bteb-25911__TC__preview-stu-1',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'class-cst-1',
+      studentId: 'preview-stu-1',
+      assessmentType: 'TC',
+      attendanceScore: 95,
+      attendanceMax: 100,
+      assignmentsScore: 90,
+      assignmentsMax: 100,
+      midExamScore: 80,
+      midExamMax: 100,
+      projectScore: 85,
+      projectMax: 100,
+      totalPercentage: 85.5,
+      finalMarks: 51.3,
+      maxContinuousMarks: 60,
+      configSnapshot: {
+        maxContinuousMarks: 60,
+        components: continuousAssessmentConfigs[0].components,
+      },
+      updatedAt: `${today}T08:45:00.000Z`,
+      updatedBy: teacherUser.email,
+    },
+  ];
+
   return {
     currentUser: role === 'admin' ? adminUser : teacherUser,
     users,
@@ -248,5 +365,9 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     students,
     sessions,
     records,
+    courseworkAssignments,
+    studentEvaluations,
+    continuousAssessmentConfigs,
+    continuousAssessmentMarks,
   };
 }

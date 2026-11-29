@@ -1,10 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
+  AssessmentComponentConfig,
+  AssessmentComponentKey,
+  AssessmentType,
   AssignmentSubmissionStatus,
   AttendanceRecord,
   AttendanceSession,
   AttendanceStatus,
   ClassGroup,
+  ContinuousAssessmentConfig,
   CourseworkAssignment,
   FormFillupFeeConfig,
   FormFillupPaymentStatus,
@@ -13,6 +17,7 @@ import {
   FormFillupStudentRecord,
   Student,
   StudentAssignmentEvaluation,
+  StudentContinuousAssessmentMark,
   Subject,
   SubjectAssignment,
   SubjectPart,
@@ -69,6 +74,16 @@ import {
   createDevPreviewDataset,
   getDevPreviewRole,
 } from '../utils/devPreviewFixture';
+import {
+  buildContinuousConfigId,
+  buildContinuousMarkId,
+  calculateContinuousAssessmentScore,
+  canUserAccessSubjectAssessment,
+  getDefaultContinuousAssessmentConfig,
+  validateComponentScoreInput,
+  validateContinuousAssessmentConfig,
+  COMPONENT_METADATA,
+} from '../utils/continuousAssessmentLogic';
 import { db, auth } from '../firebase/config';
 import {
   collection,
@@ -119,6 +134,8 @@ interface AttendanceContextType {
   formFillupResponsibilities: FormFillupResponsibility[];
   formFillupFeeConfigs: FormFillupFeeConfig[];
   formFillupRecords: FormFillupStudentRecord[];
+  continuousAssessmentConfigs: ContinuousAssessmentConfig[];
+  continuousAssessmentMarks: StudentContinuousAssessmentMark[];
 
   // Permissions & Auth
   isAuthenticated: boolean;
@@ -226,6 +243,34 @@ interface AttendanceContextType {
     feeConfigOverride?: FormFillupFeeConfig
   ) => Promise<void>;
 
+  // Continuous Assessment (T.C / P.C) actions
+  saveContinuousAssessmentConfig: (input: {
+    semester: string;
+    subjectId: string;
+    subjectCode: string;
+    assessmentType: AssessmentType;
+    maxContinuousMarks: number;
+    components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+  }) => Promise<ContinuousAssessmentConfig>;
+  saveContinuousAssessmentMarks: (params: {
+    semester: string;
+    subjectId: string;
+    classId: string;
+    assessmentType: AssessmentType;
+    entries: Array<{
+      studentId: string;
+      attendanceScore: number;
+      attendanceMax: number;
+      assignmentsScore: number;
+      assignmentsMax: number;
+      midExamScore: number;
+      midExamMax: number;
+      projectScore: number;
+      projectMax: number;
+    }>;
+    configOverride?: ContinuousAssessmentConfig;
+  }) => Promise<StudentContinuousAssessmentMark[]>;
+
   resetToDefaultBTEBData: () => Promise<void>;
   clearAllDemoData: () => Promise<void>;
 }
@@ -287,11 +332,21 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [records, setRecords] = useState<AttendanceRecord[]>(
     () => devPreviewDataRef.current?.records || []
   );
-  const [courseworkAssignments, setCourseworkAssignments] = useState<CourseworkAssignment[]>([]);
-  const [studentEvaluations, setStudentEvaluations] = useState<StudentAssignmentEvaluation[]>([]);
+  const [courseworkAssignments, setCourseworkAssignments] = useState<CourseworkAssignment[]>(
+    () => devPreviewDataRef.current?.courseworkAssignments || []
+  );
+  const [studentEvaluations, setStudentEvaluations] = useState<StudentAssignmentEvaluation[]>(
+    () => devPreviewDataRef.current?.studentEvaluations || []
+  );
   const [formFillupResponsibilities, setFormFillupResponsibilities] = useState<FormFillupResponsibility[]>([]);
   const [formFillupFeeConfigs, setFormFillupFeeConfigs] = useState<FormFillupFeeConfig[]>([]);
   const [formFillupRecords, setFormFillupRecords] = useState<FormFillupStudentRecord[]>([]);
+  const [continuousAssessmentConfigs, setContinuousAssessmentConfigs] = useState<ContinuousAssessmentConfig[]>(
+    () => devPreviewDataRef.current?.continuousAssessmentConfigs || []
+  );
+  const [continuousAssessmentMarks, setContinuousAssessmentMarks] = useState<StudentContinuousAssessmentMark[]>(
+    () => devPreviewDataRef.current?.continuousAssessmentMarks || []
+  );
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
 
   // Helper to initialize Firestore with BTEB 2022 classes & subjects only (no demo faculty/students)
@@ -332,6 +387,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let unsubFormResp: () => void;
     let unsubFormFeeConfigs: () => void;
     let unsubFormRecords: () => void;
+    let unsubAssessmentConfigs: () => void;
+    let unsubAssessmentMarks: () => void;
 
     try {
       // 1. Classes listener
@@ -447,6 +504,20 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setFormFillupRecords(list);
       }, err => console.warn('Form fill-up records listener fallback:', err));
 
+      // 13. Continuous Assessment Configs listener
+      unsubAssessmentConfigs = onSnapshot(collection(db, 'continuousAssessmentConfigs'), snapshot => {
+        const list: ContinuousAssessmentConfig[] = [];
+        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+        setContinuousAssessmentConfigs(list);
+      }, err => console.warn('Continuous assessment configs listener fallback:', err));
+
+      // 14. Continuous Assessment Marks listener
+      unsubAssessmentMarks = onSnapshot(collection(db, 'continuousAssessmentMarks'), snapshot => {
+        const list: StudentContinuousAssessmentMark[] = [];
+        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+        setContinuousAssessmentMarks(list);
+      }, err => console.warn('Continuous assessment marks listener fallback:', err));
+
     } catch (e) {
       console.error('Error mounting Firestore real-time listeners:', e);
     }
@@ -464,6 +535,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       unsubFormResp?.();
       unsubFormFeeConfigs?.();
       unsubFormRecords?.();
+      unsubAssessmentConfigs?.();
+      unsubAssessmentMarks?.();
     };
   }, []);
 
@@ -2138,6 +2211,225 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   };
 
+  // Continuous Assessment Configuration & Student Marks actions
+  const saveContinuousAssessmentConfig = async (input: {
+    semester: string;
+    subjectId: string;
+    subjectCode: string;
+    assessmentType: AssessmentType;
+    maxContinuousMarks: number;
+    components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+  }): Promise<ContinuousAssessmentConfig> => {
+    if (!isAdmin) {
+      throw new Error(
+        'Access Denied: Only Administrators may configure continuous assessment weights and maximum marks.'
+      );
+    }
+
+    const validation = validateContinuousAssessmentConfig({
+      maxContinuousMarks: input.maxContinuousMarks,
+      components: input.components,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid continuous assessment configuration.');
+    }
+
+    const configId = buildContinuousConfigId(
+      input.semester,
+      input.subjectId,
+      input.assessmentType
+    );
+    const savedConfig: ContinuousAssessmentConfig = {
+      id: configId,
+      semester: input.semester,
+      subjectId: input.subjectId,
+      subjectCode: input.subjectCode,
+      assessmentType: input.assessmentType,
+      maxContinuousMarks: Number(input.maxContinuousMarks),
+      components: {
+        attendance: { ...input.components.attendance },
+        assignments: { ...input.components.assignments },
+        midExam: { ...input.components.midExam },
+        project: { ...input.components.project },
+      },
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.email || currentUser?.name || 'Admin',
+    };
+
+    setContinuousAssessmentConfigs(prev => [
+      ...prev.filter(c => c.id !== configId),
+      savedConfig,
+    ]);
+
+    if (!isDevPreview) {
+      try {
+        await setDoc(doc(db, 'continuousAssessmentConfigs', configId), savedConfig);
+      } catch (e) {
+        console.warn('Firestore saveContinuousAssessmentConfig sync:', e);
+      }
+    }
+
+    return savedConfig;
+  };
+
+  const saveContinuousAssessmentMarks = async (params: {
+    semester: string;
+    subjectId: string;
+    classId: string;
+    assessmentType: AssessmentType;
+    entries: Array<{
+      studentId: string;
+      attendanceScore: number;
+      attendanceMax: number;
+      assignmentsScore: number;
+      assignmentsMax: number;
+      midExamScore: number;
+      midExamMax: number;
+      projectScore: number;
+      projectMax: number;
+    }>;
+    configOverride?: ContinuousAssessmentConfig;
+  }): Promise<StudentContinuousAssessmentMark[]> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to save continuous assessment marks.');
+    }
+
+    const hasPermission = canUserAccessSubjectAssessment({
+      user: currentUser,
+      subjectId: params.subjectId,
+      assessmentType: params.assessmentType,
+      assignments,
+    });
+    if (!hasPermission) {
+      throw new Error(
+        `Access Denied: You are not assigned to the ${params.assessmentType === 'TC' ? 'Theory' : 'Practical'} part of this subject.`
+      );
+    }
+
+    const subject = subjects.find(s => s.id === params.subjectId);
+    if (!subject) {
+      throw new Error('Selected subject could not be found.');
+    }
+
+    const configId = buildContinuousConfigId(
+      params.semester,
+      params.subjectId,
+      params.assessmentType
+    );
+    const activeConfig =
+      (isAdmin ? params.configOverride : undefined) ||
+      continuousAssessmentConfigs.find(c => c.id === configId) ||
+      getDefaultContinuousAssessmentConfig({
+        subject,
+        semester: params.semester,
+        assessmentType: params.assessmentType,
+      });
+
+    const configCheck = validateContinuousAssessmentConfig(activeConfig);
+    if (!configCheck.valid) {
+      throw new Error(configCheck.error || 'Active assessment configuration is invalid.');
+    }
+
+    // Validate student entries for enabled components before saving
+    for (const entry of params.entries) {
+      const checks: Array<{ key: AssessmentComponentKey; score: number; max: number }> = [
+        { key: 'attendance', score: entry.attendanceScore, max: entry.attendanceMax },
+        { key: 'assignments', score: entry.assignmentsScore, max: entry.assignmentsMax },
+        { key: 'midExam', score: entry.midExamScore, max: entry.midExamMax },
+        { key: 'project', score: entry.projectScore, max: entry.projectMax },
+      ];
+      for (const item of checks) {
+        if (activeConfig.components[item.key].enabled) {
+          const scoreValidation = validateComponentScoreInput(
+            item.score,
+            item.max,
+            COMPONENT_METADATA[item.key].label
+          );
+          if (!scoreValidation.valid) {
+            throw new Error(scoreValidation.error || 'Invalid student assessment score.');
+          }
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = currentUser.email || currentUser.name || 'Faculty';
+
+    const savedMarks: StudentContinuousAssessmentMark[] = params.entries.map(entry => {
+      const calc = calculateContinuousAssessmentScore({
+        config: activeConfig,
+        scores: {
+          attendance: { obtained: entry.attendanceScore, max: entry.attendanceMax },
+          assignments: { obtained: entry.assignmentsScore, max: entry.assignmentsMax },
+          midExam: { obtained: entry.midExamScore, max: entry.midExamMax },
+          project: { obtained: entry.projectScore, max: entry.projectMax },
+        },
+      });
+
+      return {
+        id: buildContinuousMarkId(
+          params.semester,
+          params.subjectId,
+          params.assessmentType,
+          entry.studentId
+        ),
+        semester: params.semester,
+        subjectId: params.subjectId,
+        subjectCode: subject.code,
+        classId: params.classId,
+        studentId: entry.studentId,
+        assessmentType: params.assessmentType,
+        attendanceScore: Number(entry.attendanceScore) || 0,
+        attendanceMax: Number(entry.attendanceMax) || activeConfig.components.attendance.maxMarks,
+        assignmentsScore: Number(entry.assignmentsScore) || 0,
+        assignmentsMax: Number(entry.assignmentsMax) || activeConfig.components.assignments.maxMarks,
+        midExamScore: Number(entry.midExamScore) || 0,
+        midExamMax: Number(entry.midExamMax) || activeConfig.components.midExam.maxMarks,
+        projectScore: Number(entry.projectScore) || 0,
+        projectMax: Number(entry.projectMax) || activeConfig.components.project.maxMarks,
+        totalPercentage: calc.totalPercentage,
+        finalMarks: calc.finalMarks,
+        maxContinuousMarks: activeConfig.maxContinuousMarks,
+        configSnapshot: {
+          maxContinuousMarks: activeConfig.maxContinuousMarks,
+          components: {
+            attendance: { ...activeConfig.components.attendance },
+            assignments: { ...activeConfig.components.assignments },
+            midExam: { ...activeConfig.components.midExam },
+            project: { ...activeConfig.components.project },
+          },
+        },
+        updatedAt: nowIso,
+        updatedBy: actorLabel,
+      };
+    });
+
+    const savedIds = new Set(savedMarks.map(m => m.id));
+    setContinuousAssessmentMarks(prev => [
+      ...prev.filter(m => !savedIds.has(m.id)),
+      ...savedMarks,
+    ]);
+
+    if (!isDevPreview) {
+      try {
+        for (let i = 0; i < savedMarks.length; i += 400) {
+          const chunk = savedMarks.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach(m => {
+            const cleanMark: Record<string, unknown> = { ...m };
+            Object.keys(cleanMark).forEach(k => cleanMark[k] === undefined && delete cleanMark[k]);
+            batch.set(doc(db, 'continuousAssessmentMarks', m.id), cleanMark);
+          });
+          await batch.commit();
+        }
+      } catch (e) {
+        console.warn('Firestore saveContinuousAssessmentMarks sync:', e);
+      }
+    }
+
+    return savedMarks;
+  };
+
   const resetToDefaultBTEBData = async () => {
     setSubjects(BTEB_CURRICULUM_2022_SUBJECTS);
     setClasses(BTEB_CLASSES);
@@ -2150,6 +2442,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setFormFillupResponsibilities([]);
     setFormFillupFeeConfigs([]);
     setFormFillupRecords([]);
+    setContinuousAssessmentConfigs([]);
+    setContinuousAssessmentMarks([]);
     await seedInitialFirestore();
   };
 
@@ -2163,6 +2457,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setFormFillupResponsibilities([]);
     setFormFillupFeeConfigs([]);
     setFormFillupRecords([]);
+    setContinuousAssessmentConfigs([]);
+    setContinuousAssessmentMarks([]);
     setUsers(prev => prev.filter(u => !DEMO_USER_IDS.has(u.id)));
 
     try {
@@ -2176,6 +2472,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         'formFillupResponsibilities',
         'formFillupFeeConfigs',
         'formFillupRecords',
+        'continuousAssessmentConfigs',
+        'continuousAssessmentMarks',
       ];
       for (const col of collectionsToWipe) {
         const snap = await getDocs(collection(db, col));
@@ -2225,6 +2523,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         formFillupResponsibilities,
         formFillupFeeConfigs,
         formFillupRecords,
+        continuousAssessmentConfigs,
+        continuousAssessmentMarks,
         isAuthenticated,
         isAdmin,
         isRootUser,
@@ -2264,6 +2564,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         unassignFormFillupCoordinator,
         saveFormFillupFeeConfig,
         saveFormFillupRecords,
+        saveContinuousAssessmentConfig,
+        saveContinuousAssessmentMarks,
         resetToDefaultBTEBData,
         clearAllDemoData,
       }}

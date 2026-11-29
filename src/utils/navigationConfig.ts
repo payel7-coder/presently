@@ -2,6 +2,7 @@ export type NavIconKey =
   | 'book-open'
   | 'user-check'
   | 'clipboard-list'
+  | 'award'
   | 'receipt'
   | 'bar-chart-3'
   | 'users'
@@ -36,6 +37,13 @@ export const TEACHER_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Tasks',
     description: 'Coursework tracker & grading',
     icon: 'clipboard-list',
+  },
+  {
+    id: 'continuous-assessment',
+    label: 'Assessment',
+    shortLabel: 'Marks',
+    description: 'T.C & P.C continuous marks',
+    icon: 'award',
   },
   {
     id: 'form-fillup',
@@ -81,6 +89,13 @@ export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Tasks',
     description: 'Coursework tracker & grading',
     icon: 'clipboard-list',
+  },
+  {
+    id: 'continuous-assessment',
+    label: 'Assessment',
+    shortLabel: 'Marks',
+    description: 'T.C & P.C weights & marks',
+    icon: 'award',
   },
   {
     id: 'form-fillup',

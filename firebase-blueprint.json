@@ -217,6 +217,50 @@
         "updatedBy": { "type": "string", "description": "Coordinator who entered or saved result" }
       },
       "required": ["semester", "classId", "studentId", "resultStatus", "calculatedAmountTk", "paymentStatus"]
+    },
+    "ContinuousAssessmentConfig": {
+      "title": "ContinuousAssessmentConfig",
+      "description": "Subject-wise and semester-wise T.C or P.C continuous assessment weight distribution and maximum marks configuration",
+      "type": "object",
+      "properties": {
+        "semester": { "type": "string", "description": "Semester label (1st-8th)" },
+        "subjectId": { "type": "string", "description": "Subject document ID" },
+        "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
+        "assessmentType": { "type": "string", "enum": ["TC", "PC"], "description": "Theory Continuous (TC) or Practical Continuous (PC)" },
+        "maxContinuousMarks": { "type": "number", "description": "Applicable maximum TC or PC marks for this subject" },
+        "components": { "type": "object", "description": "Enabled state, percentage weight (must total 100%), and scale max for attendance, assignments, midExam, and project" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedBy": { "type": "string", "description": "Administrator email or name" }
+      },
+      "required": ["semester", "subjectId", "subjectCode", "assessmentType", "maxContinuousMarks", "components"]
+    },
+    "ContinuousAssessmentMark": {
+      "title": "ContinuousAssessmentMark",
+      "description": "Per-student component marks, weighted percentage, and calculated T.C or P.C marks for a subject and semester",
+      "type": "object",
+      "properties": {
+        "semester": { "type": "string", "description": "Semester label (1st-8th)" },
+        "subjectId": { "type": "string", "description": "Subject document ID" },
+        "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
+        "classId": { "type": "string", "description": "Class batch ID" },
+        "studentId": { "type": "string", "description": "Student ID" },
+        "assessmentType": { "type": "string", "enum": ["TC", "PC"], "description": "Theory Continuous (TC) or Practical Continuous (PC)" },
+        "attendanceScore": { "type": "number", "description": "Obtained attendance score" },
+        "attendanceMax": { "type": "number", "description": "Attendance component maximum scale" },
+        "assignmentsScore": { "type": "number", "description": "Obtained assignment marks" },
+        "assignmentsMax": { "type": "number", "description": "Assignment component maximum scale" },
+        "midExamScore": { "type": "number", "description": "Obtained mid-exam marks" },
+        "midExamMax": { "type": "number", "description": "Mid-exam component maximum scale" },
+        "projectScore": { "type": "number", "description": "Obtained project marks" },
+        "projectMax": { "type": "number", "description": "Project component maximum scale" },
+        "totalPercentage": { "type": "number", "description": "Weighted total percentage (0-100)" },
+        "finalMarks": { "type": "number", "description": "Calculated final TC or PC marks scaled to maxContinuousMarks" },
+        "maxContinuousMarks": { "type": "number", "description": "Applicable maximum marks snapshot" },
+        "configSnapshot": { "type": "object", "description": "Snapshot of weight rules active when marks were saved" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedBy": { "type": "string", "description": "Teacher or admin email/name" }
+      },
+      "required": ["semester", "subjectId", "classId", "studentId", "assessmentType", "totalPercentage", "finalMarks", "maxContinuousMarks"]
     }
   },
   "firestore": {
@@ -267,6 +311,14 @@
     "/formFillupRecords/{recordId}": {
       "schema": "FormFillupStudentRecord",
       "description": "Per-student exam result inputs, calculated form fill-up fees in Tk, and payment clearance status"
+    },
+    "/continuousAssessmentConfigs/{configId}": {
+      "schema": "ContinuousAssessmentConfig",
+      "description": "Subject-wise and semester-wise T.C and P.C component weight and max marks rules"
+    },
+    "/continuousAssessmentMarks/{markId}": {
+      "schema": "ContinuousAssessmentMark",
+      "description": "Per-student continuous assessment component scores and calculated T.C or P.C marks"
     }
   }
 }

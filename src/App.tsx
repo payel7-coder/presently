@@ -10,6 +10,7 @@ import { BulkImportModal } from './components/BulkImportModal';
 import { LoginModal } from './components/LoginModal';
 import { AuthScreen } from './components/AuthScreen';
 import { StudentAssignmentsTracker } from './components/StudentAssignmentsTracker';
+import { ContinuousAssessmentManager } from './components/ContinuousAssessmentManager';
 import { FormFillupManager } from './components/FormFillupManager';
 import { StudentProfileView } from './components/StudentProfileView';
 import { UserProfileView } from './components/UserProfileView';
@@ -180,6 +181,12 @@ function AttendanceApp() {
                 initialPart={activeSubjectPart}
               />
             )}
+            {activeTab === 'continuous-assessment' && (
+              <ContinuousAssessmentManager
+                initialSubjectId={activeSubjectId}
+                initialAssessmentType={activeSubjectPart === 'practical' ? 'PC' : 'TC'}
+              />
+            )}
             {activeTab === 'form-fillup' && (
               <FormFillupManager initialClassId={activeFormFillupClassId} />
             )}
@@ -233,6 +240,12 @@ function AttendanceApp() {
               <StudentAssignmentsTracker
                 initialSubjectId={activeSubjectId}
                 initialPart={activeSubjectPart}
+              />
+            )}
+            {activeTab === 'continuous-assessment' && (
+              <ContinuousAssessmentManager
+                initialSubjectId={activeSubjectId}
+                initialAssessmentType={activeSubjectPart === 'practical' ? 'PC' : 'TC'}
               />
             )}
             {activeTab === 'form-fillup' && (

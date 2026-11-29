@@ -25,6 +25,7 @@ import {
   Menu,
   X,
   ChevronRight,
+  Award,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -42,6 +43,7 @@ const NAV_ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string 
   'book-open': BookOpen,
   'user-check': UserCheck,
   'clipboard-list': ClipboardList,
+  award: Award,
   receipt: Receipt,
   'bar-chart-3': BarChart3,
   users: Users,
@@ -131,7 +133,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-14 lg:h-16 gap-2 sm:gap-3">
             {/* Left Zone: Brand Lockup */}
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial lg:shrink-0">
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shrink-0">
                 <CheckCircle2 className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.25]" />
               </div>
@@ -139,18 +141,23 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="font-bold text-sm sm:text-base tracking-tight text-slate-900 whitespace-nowrap shrink-0">
                   Presently
                 </span>
-                <span className="hidden lg:inline text-slate-300">·</span>
                 {attendanceContextLabel ? (
-                  <span
-                    data-testid="topbar-attendance-context"
-                    className="hidden lg:inline font-mono tabular-nums text-xs font-semibold text-slate-700 whitespace-nowrap"
-                  >
-                    {attendanceContextLabel}
-                  </span>
+                  <>
+                    <span className="hidden lg:inline text-slate-300">·</span>
+                    <span
+                      data-testid="topbar-attendance-context"
+                      className="hidden lg:inline font-mono tabular-nums text-xs font-semibold text-slate-700 whitespace-nowrap"
+                    >
+                      {attendanceContextLabel}
+                    </span>
+                  </>
                 ) : (
-                  <span className="hidden lg:inline text-xs font-medium text-slate-500 whitespace-nowrap">
-                    BTEB 2022
-                  </span>
+                  <>
+                    <span className="hidden 2xl:inline text-slate-300">·</span>
+                    <span className="hidden 2xl:inline text-xs font-medium text-slate-500 whitespace-nowrap">
+                      BTEB 2022
+                    </span>
+                  </>
                 )}
                 {(attendanceContextLabel || activeNavLabel) && (
                   <>
@@ -166,7 +173,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Center Zone: Desktop Primary Navigation */}
             <nav
               aria-label="Primary Navigation"
-              className="hidden lg:flex items-center gap-1"
+              className="hidden lg:flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
             >
               {navItems.map(item => {
                 const Icon = NAV_ICON_MAP[item.icon];
@@ -179,7 +186,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     type="button"
                     onClick={() => setActiveTab(item.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex items-center gap-1.5 px-3 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    title={item.label}
+                    className={`flex items-center gap-1.5 px-2.5 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       isActive
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -190,7 +198,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                         isActive ? 'text-emerald-400' : 'text-slate-400'
                       }`}
                     />
-                    <span>{item.label}</span>
+                    <span className="xl:hidden">{item.shortLabel}</span>
+                    <span className="hidden xl:inline">{item.label}</span>
                     {showPendingCount && (
                       <span
                         className={`px-1.5 py-0.2 rounded text-[10px] font-bold tabular-nums ${

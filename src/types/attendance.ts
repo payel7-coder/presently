@@ -56,6 +56,10 @@ export interface Subject {
   semester: string; // "1st" through "8th"
   curriculum: string; // "BTEB Probidhan 2022"
   technology: string;
+  theoryContinuousMax?: number; // Official BTEB T.C max marks (0 if practical-only)
+  practicalContinuousMax?: number; // Official BTEB P.C max marks (0 if theory-only)
+  theoryFinalMax?: number; // Official BTEB T.F max marks
+  practicalFinalMax?: number; // Official BTEB P.F max marks
 }
 
 export interface SubjectAssignment {
@@ -235,6 +239,57 @@ export interface FormFillupStudentRecord {
   resultSummaryNote?: string;
   calculatedAmountTk: number;
   paymentStatus: FormFillupPaymentStatus;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type AssessmentType = 'TC' | 'PC';
+
+export type AssessmentComponentKey = 'attendance' | 'assignments' | 'midExam' | 'project';
+
+export type SubjectAssessmentCategory = 'theory_only' | 'practical_only' | 'combined';
+
+export interface AssessmentComponentConfig {
+  enabled: boolean;
+  weight: number; // Percentage 0..100; enabled components must sum to 100
+  maxMarks: number; // Scale teacher enters score out of (e.g. 100 for %, 20, 30, etc.)
+}
+
+export interface ContinuousAssessmentConfig {
+  id: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  assessmentType: AssessmentType;
+  maxContinuousMarks: number; // Applicable BTEB T.C or P.C max marks
+  components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface StudentContinuousAssessmentMark {
+  id: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  classId: string;
+  studentId: string;
+  assessmentType: AssessmentType;
+  attendanceScore: number;
+  attendanceMax: number;
+  assignmentsScore: number;
+  assignmentsMax: number;
+  midExamScore: number;
+  midExamMax: number;
+  projectScore: number;
+  projectMax: number;
+  totalPercentage: number;
+  finalMarks: number;
+  maxContinuousMarks: number;
+  configSnapshot?: {
+    maxContinuousMarks: number;
+    components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+  };
   updatedAt: string;
   updatedBy?: string;
 }

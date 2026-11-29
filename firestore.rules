@@ -55,6 +55,27 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    match /continuousAssessmentConfigs/{configId} {
+      allow read: if true;
+      allow write: if request.resource.data.semester is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.assessmentType in ['TC', 'PC']
+        && request.resource.data.maxContinuousMarks is number
+        && request.resource.data.maxContinuousMarks > 0
+        && request.resource.data.components is map;
+    }
+
+    match /continuousAssessmentMarks/{markId} {
+      allow read: if true;
+      allow write: if request.resource.data.semester is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.studentId is string
+        && request.resource.data.assessmentType in ['TC', 'PC']
+        && request.resource.data.totalPercentage is number
+        && request.resource.data.finalMarks is number
+        && request.resource.data.maxContinuousMarks is number;
+    }
+
     match /{document=**} {
       allow read, write: if true;
     }
