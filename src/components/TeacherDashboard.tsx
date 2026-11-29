@@ -22,11 +22,14 @@ import {
   UserX,
   Receipt,
   UserCog,
-  Pencil
+  Pencil,
+  Percent
 } from 'lucide-react';
 import { calculateSessionSummary, calculateDailyClassTargetProgress } from '../utils/attendanceLogic';
 import { DownloadRegisterModal } from './DownloadRegisterModal';
 import { DownloadAbsentListModal } from './DownloadAbsentListModal';
+import { OverallAttendanceListModal } from './OverallAttendanceListModal';
+import { SubjectEngagementWidget } from './SubjectEngagementWidget';
 import { Subject, ClassGroup, SubjectPart } from '../types/attendance';
 
 interface TeacherDashboardProps {
@@ -62,6 +65,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   const [pdfModalSubject, setPdfModalSubject] = useState<{ subject: Subject; classGroup: ClassGroup; part: SubjectPart } | null>(null);
   const [isAbsentModalOpen, setIsAbsentModalOpen] = useState(false);
+  const [isOverallListModalOpen, setIsOverallListModalOpen] = useState(false);
 
   const dailyTarget = currentUser?.dailyClassTarget || 4;
   const [isEditingTarget, setIsEditingTarget] = useState(false);
@@ -552,6 +556,15 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </div>
       </div>
 
+      {/* Subject Attendance & Engagement Recharts Widget */}
+      <SubjectEngagementWidget
+        assignments={teacherAssignments}
+        sessions={sessions}
+        students={students}
+        onViewReports={onViewReports}
+        onStartAttendance={onStartAttendance}
+      />
+
       {/* Assigned Subjects Section */}
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -584,6 +597,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               >
                 <UserX className="w-3.5 h-3.5 shrink-0" />
                 <span>Absent List PDF</span>
+              </button>
+            )}
+            {teacherAssignments.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsOverallListModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3 text-xs font-semibold text-emerald-700 bg-white hover:bg-emerald-50 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap"
+                title="Generate overall student attendance percentage list (PDF or CSV)"
+              >
+                <Percent className="w-3.5 h-3.5 shrink-0" />
+                <span>Overall % List</span>
               </button>
             )}
             {currentUser.role === 'admin' ? (
@@ -772,6 +796,22 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           sessions={teacherSessions}
           records={records}
           teachers={users}
+          requestedBy={currentUser}
+          defaultSubjectId="all"
+          defaultPart="all"
+          isAdmin={currentUser.role === 'admin'}
+        />
+      )}
+
+      {isOverallListModalOpen && (
+        <OverallAttendanceListModal
+          isOpen={isOverallListModalOpen}
+          onClose={() => setIsOverallListModalOpen(false)}
+          subjects={Array.from(new Map(teacherAssignments.map(a => [a.subject.id, a.subject])).values())}
+          classes={Array.from(new Map(teacherAssignments.map(a => [a.classGroup.id, a.classGroup])).values())}
+          students={students.filter(s => uniqueClassIds.has(s.classId))}
+          sessions={teacherSessions}
+          records={records}
           requestedBy={currentUser}
           defaultSubjectId="all"
           defaultPart="all"

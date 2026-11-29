@@ -15,7 +15,8 @@ import {
   UserX,
   X,
   Pencil,
-  Calendar
+  Calendar,
+  Percent
 } from 'lucide-react';
 import {
   calculateSessionSummary,
@@ -47,6 +48,7 @@ import {
 } from '../types/attendance';
 import { DownloadRegisterModal } from './DownloadRegisterModal';
 import { DownloadAbsentListModal } from './DownloadAbsentListModal';
+import { OverallAttendanceListModal } from './OverallAttendanceListModal';
 import { EditAttendanceModal } from './EditAttendanceModal';
 import { PDF_DEPARTMENT_NAME, PDF_INSTITUTE_NAME } from '../utils/pdfHeader';
 
@@ -117,6 +119,7 @@ export const ReportsAndTrends: React.FC<ReportsAndTrendsProps> = ({
   const [noticeSentBanner, setNoticeSentBanner] = useState<string | null>(null);
   const [pdfModalSubject, setPdfModalSubject] = useState<{ subject: Subject; classGroup: ClassGroup } | null>(null);
   const [isAbsentListModalOpen, setIsAbsentListModalOpen] = useState<boolean>(false);
+  const [isOverallListModalOpen, setIsOverallListModalOpen] = useState<boolean>(false);
   const [editingModalTarget, setEditingModalTarget] = useState<{
     session: AttendanceSession;
     highlightStudentId?: string;
@@ -296,6 +299,16 @@ export const ReportsAndTrends: React.FC<ReportsAndTrendsProps> = ({
           >
             <UserX className="w-3.5 h-3.5 shrink-0" />
             <span>Absent List PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsOverallListModalOpen(true)}
+            disabled={visibleStudents.length === 0}
+            className="h-10 sm:h-9 inline-flex items-center justify-center gap-1.5 px-3 bg-white hover:bg-emerald-50 border border-emerald-200 text-emerald-700 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
+            title="Generate overall student attendance percentage list (PDF or CSV)"
+          >
+            <Percent className="w-3.5 h-3.5 shrink-0" />
+            <span>Overall % List</span>
           </button>
           <button
             type="button"
@@ -1478,6 +1491,23 @@ export const ReportsAndTrends: React.FC<ReportsAndTrendsProps> = ({
           defaultSubjectId={selectedSubjectId}
           defaultPart={selectedPartFilter}
           defaultClassId={selectedClassId}
+          isAdmin={isAdmin}
+        />
+      )}
+
+      {isOverallListModalOpen && (
+        <OverallAttendanceListModal
+          isOpen={isOverallListModalOpen}
+          onClose={() => setIsOverallListModalOpen(false)}
+          subjects={visibleSubjects}
+          classes={visibleClasses}
+          students={visibleStudents}
+          sessions={visibleSessions}
+          records={records}
+          requestedBy={currentUser}
+          defaultClassId={selectedClassId}
+          defaultSubjectId={selectedSubjectId}
+          defaultPart={selectedPartFilter}
           isAdmin={isAdmin}
         />
       )}
