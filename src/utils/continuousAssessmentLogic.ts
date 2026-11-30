@@ -269,13 +269,13 @@ export function getDefaultContinuousAssessmentConfig(params: {
       ? {
           attendance: { enabled: true, weight: 10, maxMarks: 100 },
           assignments: { enabled: true, weight: 20, maxMarks: 100 },
-          midExam: { enabled: true, weight: 30, maxMarks: 100 },
+          midExam: { enabled: true, weight: 30, maxMarks: 30 },
           project: { enabled: true, weight: 40, maxMarks: 100 },
         }
       : {
           attendance: { enabled: true, weight: 10, maxMarks: 100 },
           assignments: { enabled: true, weight: 20, maxMarks: 100 },
-          midExam: { enabled: true, weight: 20, maxMarks: 100 },
+          midExam: { enabled: true, weight: 20, maxMarks: 30 },
           project: { enabled: true, weight: 50, maxMarks: 100 },
         };
 
@@ -702,3 +702,373 @@ export function exportContinuousAssessmentToCSV(params: {
 
   return rows.join('\n');
 }
+
+export interface ContinuousStudentDraft {
+  attendanceScore: string;
+  attendanceMax: string;
+  assignmentsScore: string;
+  assignmentsMax: string;
+  midExamScore: string;
+  midExamMax: string;
+  projectScore: string;
+  projectMax: string;
+}
+
+export type QuickMaxMarkMode = 'fill_max_scores' | 'apply_max_scale';
+export type QuickMaxMarkTarget = 'all' | AssessmentComponentKey;
+
+export interface ApplyQuickMaxMarksResult {
+  valid: boolean;
+  error?: string;
+  updatedStudentCount: number;
+  targetKeys: AssessmentComponentKey[];
+  drafts: Record<string, ContinuousStudentDraft>;
+}
+
+/**
+ * Applies a 1-click max-marks operation across target students' continuous assessment drafts:
+ * - 'fill_max_scores': Sets obtained score = max mark (100%) for the target enabled component(s).
+ * - 'apply_max_scale': Sets component max scale (/ Max) to customMax (single component) or
+ *   config default maxMarks ('all'), clamping any higher obtained score to the new max.
+ */
+export function applyQuickMaxMarksToDrafts(params: {
+  targetStudentIds: string[];
+  allStudentIds: string[];
+  currentDrafts: Record<string, ContinuousStudentDraft>;
+  config: Pick<ContinuousAssessmentConfig, 'components'>;
+  target: QuickMaxMarkTarget;
+  mode: QuickMaxMarkMode;
+  customMaxScale?: number | null;
+}): ApplyQuickMaxMarksResult {
+  const {
+    targetStudentIds,
+    allStudentIds,
+    currentDrafts,
+    config,
+    target,
+    mode,
+    customMaxScale,
+  } = params;
+
+  const enabledKeys = COMPONENT_KEYS.filter(k => config.components[k]?.enabled);
+  const targetKeys: AssessmentComponentKey[] =
+    target === 'all'
+      ? enabledKeys
+      : config.components[target]?.enabled
+        ? [target]
+        : [];
+
+  if (targetKeys.length === 0) {
+    return {
+      valid: false,
+      error: 'Selected assessment component is currently disabled.',
+      updatedStudentCount: 0,
+      targetKeys: [],
+      drafts: currentDrafts,
+    };
+  }
+
+  if (mode === 'apply_max_scale' && target !== 'all') {
+    const parsedScale = Number(customMaxScale);
+    if (!Number.isFinite(parsedScale) || parsedScale <= 0 || parsedScale > 1000) {
+      return {
+        valid: false,
+        error: 'Max scale must be between 1 and 1000.',
+        updatedStudentCount: 0,
+        targetKeys,
+        drafts: currentDrafts,
+      };
+    }
+  }
+
+  const targetSet = new Set(targetStudentIds);
+  const nextDrafts: Record<string, ContinuousStudentDraft> = {};
+
+  const buildFallbackDraft = (): ContinuousStudentDraft => ({
+    attendanceScore: '0',
+    attendanceMax: String(config.components.attendance.maxMarks || 100),
+    assignmentsScore: '0',
+    assignmentsMax: String(config.components.assignments.maxMarks || 100),
+    midExamScore: '0',
+    midExamMax: String(config.components.midExam.maxMarks || 30),
+    projectScore: '0',
+    projectMax: String(config.components.project.maxMarks || 100),
+  });
+
+  const idsToProcess = Array.from(new Set([...allStudentIds, ...targetStudentIds]));
+  let updatedStudentCount = 0;
+
+  idsToProcess.forEach(studentId => {
+    const existing = currentDrafts[studentId]
+      ? { ...currentDrafts[studentId] }
+      : buildFallbackDraft();
+
+    if (!targetSet.has(studentId)) {
+      nextDrafts[studentId] = existing;
+      return;
+    }
+
+    targetKeys.forEach(key => {
+      const scoreField = `${key}Score` as keyof ContinuousStudentDraft;
+      const maxField = `${key}Max` as keyof ContinuousStudentDraft;
+      const configDefaultMax = Math.max(1, Number(config.components[key].maxMarks) || 100);
+      const currentMaxNum = Number(existing[maxField]);
+      const resolvedCurrentMax =
+        Number.isFinite(currentMaxNum) && currentMaxNum > 0 ? currentMaxNum : configDefaultMax;
+
+      if (mode === 'fill_max_scores') {
+        existing[maxField] = String(resolvedCurrentMax);
+        existing[scoreField] = String(resolvedCurrentMax);
+      } else {
+        const nextMax =
+          target === 'all'
+            ? configDefaultMax
+            : Math.max(1, Number(customMaxScale) || configDefaultMax);
+        existing[maxField] = String(nextMax);
+        const currentScoreNum = Number(existing[scoreField]);
+        if (Number.isFinite(currentScoreNum) && currentScoreNum > nextMax) {
+          existing[scoreField] = String(nextMax);
+        } else if (!Number.isFinite(currentScoreNum) || currentScoreNum < 0) {
+          existing[scoreField] = '0';
+        }
+      }
+    });
+
+    nextDrafts[studentId] = existing;
+    updatedStudentCount++;
+  });
+
+  return {
+    valid: true,
+    updatedStudentCount,
+    targetKeys,
+    drafts: nextDrafts,
+  };
+}
+
+export type GradeBucket = 'A' | 'B' | 'C' | 'D' | 'F';
+
+export interface GradeDistributionItem {
+  grade: GradeBucket;
+  rangeLabel: string;
+  count: number;
+  percentage: number;
+}
+
+export interface ContinuousAssessmentSummaryStats {
+  scopeLabel: string;
+  totalStudents: number;
+  submittedCount: number;
+  pendingCount: number;
+  evaluatedCount: number;
+  submissionRate: number;
+  maxMarks: number;
+  averageMarks: number | null;
+  averagePercentage: number | null;
+  highestMarks: number | null;
+  lowestMarks: number | null;
+  gradeDistribution: GradeDistributionItem[];
+}
+
+export const GRADE_BANDS: ReadonlyArray<{
+  grade: GradeBucket;
+  rangeLabel: string;
+  minPct: number;
+}> = [
+  { grade: 'A', rangeLabel: '80–100%', minPct: 80 },
+  { grade: 'B', rangeLabel: '70–79%', minPct: 70 },
+  { grade: 'C', rangeLabel: '60–69%', minPct: 60 },
+  { grade: 'D', rangeLabel: '40–59%', minPct: 40 },
+  { grade: 'F', rangeLabel: '<40%', minPct: 0 },
+];
+
+export function resolveLetterGrade(percentage: number): GradeBucket {
+  const safePct = Number.isFinite(percentage) ? percentage : 0;
+  if (safePct >= 80) return 'A';
+  if (safePct >= 70) return 'B';
+  if (safePct >= 60) return 'C';
+  if (safePct >= 40) return 'D';
+  return 'F';
+}
+
+function buildEmptyGradeDistribution(): GradeDistributionItem[] {
+  return GRADE_BANDS.map(band => ({
+    grade: band.grade,
+    rangeLabel: band.rangeLabel,
+    count: 0,
+    percentage: 0,
+  }));
+}
+
+function finalizeSummaryStats(params: {
+  scopeLabel: string;
+  totalStudents: number;
+  submittedCount: number;
+  maxMarks: number;
+  evaluatedScores: Array<{ marks: number; pct: number }>;
+}): ContinuousAssessmentSummaryStats {
+  const { scopeLabel, totalStudents, submittedCount, maxMarks, evaluatedScores } = params;
+  const pendingCount = Math.max(0, totalStudents - submittedCount);
+  const submissionRate =
+    totalStudents > 0 ? Math.round((submittedCount / totalStudents) * 1000) / 10 : 0;
+
+  const evaluatedCount = evaluatedScores.length;
+  const counts: Record<GradeBucket, number> = { A: 0, B: 0, C: 0, D: 0, F: 0 };
+
+  let sumMarks = 0;
+  let sumPct = 0;
+  let highestMarks: number | null = null;
+  let lowestMarks: number | null = null;
+
+  evaluatedScores.forEach(item => {
+    sumMarks += item.marks;
+    sumPct += item.pct;
+    if (highestMarks === null || item.marks > highestMarks) highestMarks = item.marks;
+    if (lowestMarks === null || item.marks < lowestMarks) lowestMarks = item.marks;
+    counts[resolveLetterGrade(item.pct)]++;
+  });
+
+  const averageMarks = evaluatedCount > 0 ? round2(sumMarks / evaluatedCount) : null;
+  const averagePercentage = evaluatedCount > 0 ? round2(sumPct / evaluatedCount) : null;
+
+  const gradeDistribution: GradeDistributionItem[] = GRADE_BANDS.map(band => ({
+    grade: band.grade,
+    rangeLabel: band.rangeLabel,
+    count: counts[band.grade],
+    percentage:
+      evaluatedCount > 0 ? Math.round((counts[band.grade] / evaluatedCount) * 100) : 0,
+  }));
+
+  return {
+    scopeLabel,
+    totalStudents,
+    submittedCount,
+    pendingCount,
+    evaluatedCount,
+    submissionRate,
+    maxMarks,
+    averageMarks,
+    averagePercentage,
+    highestMarks: highestMarks !== null ? round2(highestMarks) : null,
+    lowestMarks: lowestMarks !== null ? round2(lowestMarks) : null,
+    gradeDistribution,
+  };
+}
+
+/**
+ * Computes Summary Card stats for the active Continuous Assessment ledger (T.C / P.C):
+ * counts saved marks or live non-zero score entries as active submissions.
+ */
+export function calculateContinuousLedgerSummaryStats(params: {
+  scopeLabel: string;
+  students: Student[];
+  config: Pick<ContinuousAssessmentConfig, 'maxContinuousMarks' | 'components'>;
+  drafts: Record<string, ContinuousStudentDraft>;
+  calculations: Record<string, ContinuousCalculationResult>;
+  savedStudentIds: Set<string>;
+}): ContinuousAssessmentSummaryStats {
+  const { scopeLabel, students, config, drafts, calculations, savedStudentIds } = params;
+  const enabledKeys = COMPONENT_KEYS.filter(k => config.components[k]?.enabled);
+
+  if (students.length === 0) {
+    return {
+      scopeLabel,
+      totalStudents: 0,
+      submittedCount: 0,
+      pendingCount: 0,
+      evaluatedCount: 0,
+      submissionRate: 0,
+      maxMarks: config.maxContinuousMarks,
+      averageMarks: null,
+      averagePercentage: null,
+      highestMarks: null,
+      lowestMarks: null,
+      gradeDistribution: buildEmptyGradeDistribution(),
+    };
+  }
+
+  let submittedCount = 0;
+  const evaluatedScores: Array<{ marks: number; pct: number }> = [];
+
+  students.forEach(stu => {
+    const draft = drafts[stu.id];
+    const hasNonZeroInput = Boolean(
+      draft &&
+        enabledKeys.some(key => {
+          const scoreField = `${key}Score` as keyof ContinuousStudentDraft;
+          const num = Number(draft[scoreField]);
+          return Number.isFinite(num) && num > 0;
+        })
+    );
+    const isSubmitted = savedStudentIds.has(stu.id) || hasNonZeroInput;
+
+    if (isSubmitted) {
+      submittedCount++;
+      const calc = calculations[stu.id];
+      if (calc) {
+        evaluatedScores.push({
+          marks: calc.finalMarks,
+          pct: calc.totalPercentage,
+        });
+      }
+    }
+  });
+
+  return finalizeSummaryStats({
+    scopeLabel,
+    totalStudents: students.length,
+    submittedCount,
+    maxMarks: config.maxContinuousMarks,
+    evaluatedScores,
+  });
+}
+
+/**
+ * Computes Summary Card stats for a specific Coursework Assignment linked to the current
+ * Continuous Assessment subject & part (Theory -> T.C, Practical -> P.C).
+ */
+export function calculateCourseworkAssignmentSummaryStats(params: {
+  coursework: CourseworkAssignment;
+  students: Student[];
+  evaluations: StudentAssignmentEvaluation[];
+}): ContinuousAssessmentSummaryStats {
+  const { coursework, students, evaluations } = params;
+  const evalByStudent = new Map<string, StudentAssignmentEvaluation>();
+  evaluations.forEach(ev => {
+    if (ev.courseworkId === coursework.id) {
+      evalByStudent.set(ev.studentId, ev);
+    }
+  });
+
+  let submittedCount = 0;
+  const evaluatedScores: Array<{ marks: number; pct: number }> = [];
+
+  students.forEach(stu => {
+    const ev = evalByStudent.get(stu.id);
+    const status = ev?.status || 'pending';
+
+    if (status === 'submitted' || status === 'late' || status === 'graded') {
+      submittedCount++;
+    }
+
+    const hasNumeric = typeof ev?.marksObtained === 'number' && Number.isFinite(ev.marksObtained);
+    if ((hasNumeric && (status === 'graded' || status === 'missing')) || status === 'missing') {
+      const marks = hasNumeric ? Math.max(0, Number(ev!.marksObtained)) : 0;
+      const pct =
+        coursework.maxMarks > 0
+          ? Math.min(100, Math.max(0, (marks / coursework.maxMarks) * 100))
+          : 0;
+      evaluatedScores.push({ marks, pct });
+    }
+  });
+
+  return finalizeSummaryStats({
+    scopeLabel: `${coursework.title} · Due ${coursework.dueDate} · Max ${coursework.maxMarks}`,
+    totalStudents: students.length,
+    submittedCount,
+    maxMarks: coursework.maxMarks,
+    evaluatedScores,
+  });
+}
+
+

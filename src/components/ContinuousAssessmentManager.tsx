@@ -11,18 +11,25 @@ import {
   Subject,
 } from '../types/attendance';
 import {
+  applyQuickMaxMarksToDrafts,
   buildContinuousConfigId,
   buildContinuousMarkId,
   calculateContinuousAssessmentScore,
+  calculateContinuousLedgerSummaryStats,
+  calculateCourseworkAssignmentSummaryStats,
   canUserAccessSubjectAssessment,
   COMPONENT_KEYS,
   COMPONENT_METADATA,
   computeSyncedComponentScores,
+  ContinuousStudentDraft,
   exportContinuousAssessmentToCSV,
   filterSubjectsForAssessment,
   getBtebContinuousMarkDistribution,
   getDefaultContinuousAssessmentConfig,
+  GradeBucket,
   isMarkSnapshotOutdated,
+  QuickMaxMarkMode,
+  QuickMaxMarkTarget,
   round2,
   StudentComponentScoresInput,
   validateComponentScoreInput,
@@ -32,9 +39,12 @@ import { generateContinuousAssessmentPDF } from '../utils/pdfContinuousAssessmen
 import {
   AlertTriangle,
   Award,
+  BarChart3,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Download,
   Eye,
   FileText,
@@ -44,6 +54,7 @@ import {
   Save,
   Search,
   SlidersHorizontal,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
@@ -53,16 +64,7 @@ interface ContinuousAssessmentManagerProps {
   initialAssessmentType?: AssessmentType;
 }
 
-interface StudentDraftScores {
-  attendanceScore: string;
-  attendanceMax: string;
-  assignmentsScore: string;
-  assignmentsMax: string;
-  midExamScore: string;
-  midExamMax: string;
-  projectScore: string;
-  projectMax: string;
-}
+type StudentDraftScores = ContinuousStudentDraft;
 
 function toNumericOrZero(raw: string): number {
   if (raw.trim() === '') return 0;
@@ -101,7 +103,7 @@ function buildDraftFromConfigAndMark(
     assignmentsScore: '0',
     assignmentsMax: String(config.components.assignments.maxMarks || 100),
     midExamScore: '0',
-    midExamMax: String(config.components.midExam.maxMarks || 100),
+    midExamMax: String(config.components.midExam.maxMarks || 30),
     projectScore: '0',
     projectMax: String(config.components.project.maxMarks || 100),
   };
@@ -119,7 +121,7 @@ function draftToComponentScores(draft: StudentDraftScores): StudentComponentScor
     },
     midExam: {
       obtained: toNumericOrZero(draft.midExamScore),
-      max: Math.max(1, toNumericOrZero(draft.midExamMax) || 100),
+      max: Math.max(1, toNumericOrZero(draft.midExamMax) || 30),
     },
     project: {
       obtained: toNumericOrZero(draft.projectScore),
@@ -330,6 +332,11 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
   const [studentDrafts, setStudentDrafts] = useState<Record<string, StudentDraftScores>>({});
   const [hasUnsavedMarks, setHasUnsavedMarks] = useState<boolean>(false);
   const [isSavingMarks, setIsSavingMarks] = useState<boolean>(false);
+  const [quickMaxTarget, setQuickMaxTarget] = useState<QuickMaxMarkTarget>('all');
+  const [quickMaxMode, setQuickMaxMode] = useState<QuickMaxMarkMode>('fill_max_scores');
+  const [quickScaleInput, setQuickScaleInput] = useState<string>('30');
+  const [isApplyingQuickMax, setIsApplyingQuickMax] = useState<boolean>(false);
+  const [summaryScopeId, setSummaryScopeId] = useState<string>('ca_ledger');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [breakdownStudentId, setBreakdownStudentId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{
@@ -366,6 +373,18 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     continuousAssessmentMarks,
     persistedConfig,
   ]);
+
+  // Keep quickMaxTarget enabled and quickScaleInput synced with config default scale
+  useEffect(() => {
+    if (!effectiveConfig) return;
+    if (quickMaxTarget !== 'all' && !effectiveConfig.components[quickMaxTarget]?.enabled) {
+      setQuickMaxTarget('all');
+      return;
+    }
+    if (quickMaxTarget !== 'all') {
+      setQuickScaleInput(String(effectiveConfig.components[quickMaxTarget].maxMarks || 100));
+    }
+  }, [quickMaxTarget, effectiveConfig]);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -440,6 +459,88 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     effectiveConfig,
     continuousAssessmentMarks,
     studentCalculations,
+  ]);
+
+  const matchingCourseworkForPart = useMemo(() => {
+    if (!selectedSubject) return [];
+    const targetPart = selectedAssessmentType === 'TC' ? 'theory' : 'practical';
+    return courseworkAssignments
+      .filter(
+        cw => cw.subjectId === selectedSubject.id && (cw.part || 'theory') === targetPart
+      )
+      .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+  }, [selectedSubject, selectedAssessmentType, courseworkAssignments]);
+
+  useEffect(() => {
+    if (
+      summaryScopeId !== 'ca_ledger' &&
+      !matchingCourseworkForPart.some(cw => cw.id === summaryScopeId)
+    ) {
+      setSummaryScopeId('ca_ledger');
+    }
+  }, [matchingCourseworkForPart, summaryScopeId]);
+
+  const savedStudentIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!selectedSubject) return ids;
+    classStudents.forEach(stu => {
+      const markId = buildContinuousMarkId(
+        selectedSemester,
+        selectedSubject.id,
+        selectedAssessmentType,
+        stu.id
+      );
+      if (continuousAssessmentMarks.some(m => m.id === markId)) {
+        ids.add(stu.id);
+      }
+    });
+    return ids;
+  }, [
+    classStudents,
+    selectedSubject,
+    selectedSemester,
+    selectedAssessmentType,
+    continuousAssessmentMarks,
+  ]);
+
+  const assignmentSummaryStats = useMemo(() => {
+    if (!selectedSubject || !effectiveConfig) return null;
+    if (summaryScopeId !== 'ca_ledger') {
+      const selectedCoursework = matchingCourseworkForPart.find(
+        cw => cw.id === summaryScopeId
+      );
+      if (selectedCoursework) {
+        return calculateCourseworkAssignmentSummaryStats({
+          coursework: selectedCoursework,
+          students: classStudents,
+          evaluations: studentEvaluations,
+        });
+      }
+    }
+
+    return calculateContinuousLedgerSummaryStats({
+      scopeLabel: `${selectedSubject.code} ${selectedSubject.name} · ${
+        selectedAssessmentType === 'TC'
+          ? 'Theory Continuous (T.C)'
+          : 'Practical Continuous (P.C)'
+      }`,
+      students: classStudents,
+      config: effectiveConfig,
+      drafts: studentDrafts,
+      calculations: studentCalculations,
+      savedStudentIds,
+    });
+  }, [
+    selectedSubject,
+    effectiveConfig,
+    summaryScopeId,
+    matchingCourseworkForPart,
+    classStudents,
+    studentEvaluations,
+    selectedAssessmentType,
+    studentDrafts,
+    studentCalculations,
+    savedStudentIds,
   ]);
 
   if (!currentUser) return null;
@@ -586,6 +687,123 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     }
   };
 
+  const handleQuickMaxMarksOneClick = async () => {
+    if (!selectedSubject || !selectedClass || !effectiveConfig || !isAssessmentEditable) return;
+    const targetIds = filteredStudents.map(s => s.id);
+    if (targetIds.length === 0) return;
+
+    setStatusMessage(null);
+    const parsedScale =
+      quickScaleInput.trim() === '' ? undefined : Number(quickScaleInput);
+
+    const applied = applyQuickMaxMarksToDrafts({
+      targetStudentIds: targetIds,
+      allStudentIds: classStudents.map(s => s.id),
+      currentDrafts: studentDrafts,
+      config: effectiveConfig,
+      target: quickMaxTarget,
+      mode: quickMaxMode,
+      customMaxScale: parsedScale,
+    });
+
+    if (!applied.valid) {
+      setStatusMessage({
+        type: 'error',
+        text: applied.error || 'Unable to apply quick max marks.',
+      });
+      return;
+    }
+
+    // Validate all enabled rows before persisting
+    for (const stu of classStudents) {
+      const draft = applied.drafts[stu.id] || buildDraftFromConfigAndMark(effectiveConfig);
+      const scores = draftToComponentScores(draft);
+      for (const key of COMPONENT_KEYS) {
+        if (!effectiveConfig.components[key].enabled) continue;
+        const check = validateComponentScoreInput(
+          scores[key].obtained,
+          scores[key].max,
+          `${stu.name} (${stu.rollNumber}) — ${COMPONENT_METADATA[key].label}`
+        );
+        if (!check.valid) {
+          setStudentDrafts(applied.drafts);
+          setHasUnsavedMarks(true);
+          setStatusMessage({
+            type: 'error',
+            text: check.error || 'Please fix invalid student marks before saving.',
+          });
+          return;
+        }
+      }
+    }
+
+    setStudentDrafts(applied.drafts);
+
+    const targetLabel =
+      quickMaxTarget === 'all'
+        ? 'all enabled components'
+        : COMPONENT_METADATA[quickMaxTarget].label;
+
+    if (!configValidation.valid) {
+      setHasUnsavedMarks(true);
+      setStatusMessage({
+        type: 'error',
+        text: `Updated ${targetLabel} in drafts for ${applied.updatedStudentCount} student(s). Fix total weights to 100% and click Save ${selectedAssessmentType} Marks.`,
+      });
+      return;
+    }
+
+    setIsApplyingQuickMax(true);
+    try {
+      const entries = classStudents.map(stu => {
+        const draft = applied.drafts[stu.id] || buildDraftFromConfigAndMark(effectiveConfig);
+        return {
+          studentId: stu.id,
+          attendanceScore: toNumericOrZero(draft.attendanceScore),
+          attendanceMax: Math.max(1, toNumericOrZero(draft.attendanceMax) || 100),
+          assignmentsScore: toNumericOrZero(draft.assignmentsScore),
+          assignmentsMax: Math.max(1, toNumericOrZero(draft.assignmentsMax) || 100),
+          midExamScore: toNumericOrZero(draft.midExamScore),
+          midExamMax: Math.max(1, toNumericOrZero(draft.midExamMax) || 30),
+          projectScore: toNumericOrZero(draft.projectScore),
+          projectMax: Math.max(1, toNumericOrZero(draft.projectMax) || 100),
+        };
+      });
+
+      await saveContinuousAssessmentMarks({
+        semester: selectedSemester,
+        subjectId: selectedSubject.id,
+        classId: selectedClass.id,
+        assessmentType: selectedAssessmentType,
+        entries,
+        configOverride: isAdmin ? effectiveConfig : undefined,
+      });
+
+      setHasUnsavedMarks(false);
+      setStatusMessage({
+        type: 'success',
+        text:
+          quickMaxMode === 'fill_max_scores'
+            ? `Set ${targetLabel} to max marks for ${applied.updatedStudentCount} student${
+                applied.updatedStudentCount === 1 ? '' : 's'
+              } and saved ${selectedAssessmentType} marks.`
+            : `Updated ${targetLabel} max scale${
+                quickMaxTarget !== 'all' ? ` (/${parsedScale})` : ''
+              } for ${applied.updatedStudentCount} student${
+                applied.updatedStudentCount === 1 ? '' : 's'
+              } and saved ${selectedAssessmentType} marks.`,
+      });
+    } catch (err: any) {
+      setHasUnsavedMarks(true);
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Unable to save continuous assessment marks.',
+      });
+    } finally {
+      setIsApplyingQuickMax(false);
+    }
+  };
+
   const handleSaveMarks = async () => {
     if (!selectedSubject || !selectedClass || !effectiveConfig) return;
     if (!configValidation.valid) {
@@ -629,7 +847,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
           assignmentsScore: toNumericOrZero(draft.assignmentsScore),
           assignmentsMax: Math.max(1, toNumericOrZero(draft.assignmentsMax) || 100),
           midExamScore: toNumericOrZero(draft.midExamScore),
-          midExamMax: Math.max(1, toNumericOrZero(draft.midExamMax) || 100),
+          midExamMax: Math.max(1, toNumericOrZero(draft.midExamMax) || 30),
           projectScore: toNumericOrZero(draft.projectScore),
           projectMax: Math.max(1, toNumericOrZero(draft.projectMax) || 100),
         };
@@ -1280,51 +1498,355 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
             </div>
           )}
 
+          {/* Assignment & Grade Distribution Summary Cards Section */}
+          {selectedSubject && effectiveConfig && assignmentSummaryStats && (
+            <section
+              aria-label="Assignment Submissions, Average Marks, and Grade Distribution"
+              className="space-y-3"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Submissions &amp; Grade Distribution
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {assignmentSummaryStats.scopeLabel}
+                  </p>
+                </div>
+
+                {matchingCourseworkForPart.length > 0 && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="ca-summary-scope-select"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap"
+                    >
+                      Scope
+                    </label>
+                    <select
+                      id="ca-summary-scope-select"
+                      aria-label="Summary assignment scope"
+                      value={summaryScopeId}
+                      onChange={e => setSummaryScopeId(e.target.value)}
+                      className="h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 max-w-[260px] truncate focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    >
+                      <option value="ca_ledger">
+                        Continuous Assessment ({selectedAssessmentType})
+                      </option>
+                      {matchingCourseworkForPart.map(cw => (
+                        <option key={cw.id} value={cw.id}>
+                          Assignment: {cw.title} (/{cw.maxMarks})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4 tabular-nums">
+                {/* Summary Card 1: Number of Submissions */}
+                <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 flex flex-col justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                      Submissions
+                    </span>
+                    <ClipboardCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  </div>
+
+                  <div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p
+                        data-testid="summary-submissions-count"
+                        className="text-2xl font-bold text-slate-900 font-mono"
+                      >
+                        {assignmentSummaryStats.submittedCount}{' '}
+                        <span className="text-sm font-normal text-slate-400">
+                          / {assignmentSummaryStats.totalStudents}
+                        </span>
+                      </p>
+                      <span className="text-xs font-mono font-semibold text-emerald-700">
+                        {assignmentSummaryStats.submissionRate.toFixed(0)}%
+                      </span>
+                    </div>
+
+                    <svg
+                      viewBox="0 0 100 6"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                      className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden mt-2.5"
+                    >
+                      <rect
+                        x="0"
+                        y="0"
+                        width={Math.min(100, Math.max(0, assignmentSummaryStats.submissionRate))}
+                        height="6"
+                        className="fill-emerald-600"
+                      />
+                    </svg>
+                  </div>
+
+                  <p className="text-xs text-slate-500">
+                    {assignmentSummaryStats.pendingCount} pending ·{' '}
+                    {summaryScopeId === 'ca_ledger' && matchingCourseworkForPart.length > 0
+                      ? `${matchingCourseworkForPart.length} linked task${
+                          matchingCourseworkForPart.length === 1 ? '' : 's'
+                        }`
+                      : `${assignmentSummaryStats.evaluatedCount} graded`}
+                  </p>
+                </div>
+
+                {/* Summary Card 2: Average Marks */}
+                <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 flex flex-col justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                      Average Marks
+                    </span>
+                    <TrendingUp className="w-4 h-4 text-sky-600 shrink-0" />
+                  </div>
+
+                  <div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p
+                        data-testid="summary-average-marks"
+                        className="text-2xl font-bold text-slate-900 font-mono"
+                      >
+                        {assignmentSummaryStats.averageMarks !== null
+                          ? assignmentSummaryStats.averageMarks.toFixed(2)
+                          : '—'}{' '}
+                        <span className="text-sm font-normal text-slate-400">
+                          / {assignmentSummaryStats.maxMarks}
+                        </span>
+                      </p>
+                      <span className="text-xs font-mono font-semibold text-sky-700">
+                        {assignmentSummaryStats.averagePercentage !== null
+                          ? `${assignmentSummaryStats.averagePercentage.toFixed(1)}%`
+                          : '—'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1.5">
+                      {assignmentSummaryStats.evaluatedCount > 0
+                        ? `Across ${assignmentSummaryStats.evaluatedCount} evaluated student${
+                            assignmentSummaryStats.evaluatedCount === 1 ? '' : 's'
+                          }`
+                        : 'Enter or save marks to compute average'}
+                    </p>
+                  </div>
+
+                  <p className="text-xs text-slate-500 font-mono">
+                    High{' '}
+                    {assignmentSummaryStats.highestMarks !== null
+                      ? assignmentSummaryStats.highestMarks.toFixed(1)
+                      : '—'}{' '}
+                    · Low{' '}
+                    {assignmentSummaryStats.lowestMarks !== null
+                      ? assignmentSummaryStats.lowestMarks.toFixed(1)
+                      : '—'}
+                  </p>
+                </div>
+
+                {/* Summary Card 3: Distribution of Grades (A, B, C, D, F) */}
+                <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 flex flex-col justify-between gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                      Grade Distribution
+                    </span>
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500">
+                      <BarChart3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{assignmentSummaryStats.evaluatedCount} graded</span>
+                    </div>
+                  </div>
+
+                  <div
+                    data-testid="summary-grade-distribution"
+                    className="space-y-1.5"
+                  >
+                    {assignmentSummaryStats.gradeDistribution.map(item => {
+                      const barFillMap: Record<GradeBucket, string> = {
+                        A: 'fill-emerald-600',
+                        B: 'fill-sky-600',
+                        C: 'fill-amber-500',
+                        D: 'fill-orange-500',
+                        F: 'fill-rose-600',
+                      };
+                      return (
+                        <div
+                          key={item.grade}
+                          className="flex items-center gap-2 text-xs"
+                        >
+                          <span className="font-mono font-bold text-slate-900 w-3.5 shrink-0">
+                            {item.grade}
+                          </span>
+                          <span className="text-[11px] text-slate-400 font-mono w-14 shrink-0">
+                            {item.rangeLabel}
+                          </span>
+                          <svg
+                            viewBox="0 0 100 6"
+                            preserveAspectRatio="none"
+                            aria-hidden="true"
+                            className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden"
+                          >
+                            <rect
+                              x="0"
+                              y="0"
+                              width={item.percentage}
+                              height="6"
+                              className={barFillMap[item.grade]}
+                            />
+                          </svg>
+                          <span className="font-mono text-[11px] text-slate-700 w-14 text-right shrink-0">
+                            {item.count} ({item.percentage}%)
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* Student Marks Entry & Live Calculation Workspace */}
           {selectedSubject && effectiveConfig && (
             <section
               aria-label="Student Continuous Assessment Marks Table"
               className="bg-white rounded-xl border border-slate-200 overflow-hidden"
             >
-              {/* Toolbar */}
-              <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="relative flex-1 max-w-sm">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Search student by roll or name..."
-                    aria-label="Search student by roll or name"
-                    className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                  />
+              {/* Toolbar & One-Click Quick Max Marks Control */}
+              <div className="p-4 border-b border-slate-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="relative flex-1 max-w-sm">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      placeholder="Search student by roll or name..."
+                      aria-label="Search student by roll or name"
+                      className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {hasUnsavedMarks && (
+                      <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                        Unsaved edits
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={
+                        classStudents.length === 0 ||
+                        !isAssessmentEditable ||
+                        !configValidation.valid ||
+                        isSavingMarks ||
+                        isApplyingQuickMax
+                      }
+                      onClick={handleSaveMarks}
+                      className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>
+                        {isSavingMarks
+                          ? 'Saving...'
+                          : `Save ${selectedAssessmentType} Marks`}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {hasUnsavedMarks && (
-                    <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
-                      Unsaved edits
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    disabled={
-                      classStudents.length === 0 ||
-                      !isAssessmentEditable ||
-                      !configValidation.valid ||
-                      isSavingMarks
-                    }
-                    onClick={handleSaveMarks}
-                    className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>
-                      {isSavingMarks
-                        ? 'Saving...'
-                        : `Save ${selectedAssessmentType} Marks`}
-                    </span>
-                  </button>
-                </div>
+                {/* One-Click Max Marks Control Bar */}
+                {classStudents.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="ca-quick-max-target"
+                        className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 shrink-0"
+                      >
+                        Quick Max
+                      </label>
+                      <select
+                        id="ca-quick-max-target"
+                        aria-label="Quick max mark component"
+                        disabled={!isAssessmentEditable || isApplyingQuickMax}
+                        value={quickMaxTarget}
+                        onChange={e => setQuickMaxTarget(e.target.value as QuickMaxMarkTarget)}
+                        className="h-8 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                      >
+                        <option value="all">All Enabled Components</option>
+                        {COMPONENT_KEYS.filter(k => effectiveConfig.components[k].enabled).map(k => (
+                          <option key={k} value={k}>
+                            {COMPONENT_METADATA[k].label} (Max {effectiveConfig.components[k].maxMarks})
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        id="ca-quick-max-mode"
+                        aria-label="Quick max mark action"
+                        disabled={!isAssessmentEditable || isApplyingQuickMax}
+                        value={quickMaxMode}
+                        onChange={e => setQuickMaxMode(e.target.value as QuickMaxMarkMode)}
+                        className="h-8 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                      >
+                        <option value="fill_max_scores">Set Score to Max (100%)</option>
+                        <option value="apply_max_scale">Update Max Scale (/ Max)</option>
+                      </select>
+
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {filteredStudents.length} student{filteredStudents.length === 1 ? '' : 's'}
+                        {searchQuery.trim() ? ' matching filter' : ''}
+                        {quickMaxMode === 'fill_max_scores'
+                          ? ' · sets score = max'
+                          : quickMaxTarget === 'all'
+                            ? ' · syncs / Max to config defaults'
+                            : ''}
+                      </span>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 self-start lg:self-auto">
+                      {quickMaxMode === 'apply_max_scale' && quickMaxTarget !== 'all' && (
+                        <div className="inline-flex items-center pl-1.5">
+                          <span className="text-[11px] font-mono text-slate-500 mr-1">/</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            step="1"
+                            aria-label="New max scale value"
+                            disabled={!isAssessmentEditable || isApplyingQuickMax}
+                            value={quickScaleInput}
+                            onChange={e => setQuickScaleInput(e.target.value)}
+                            className="w-14 h-8 px-1.5 text-xs font-mono font-semibold text-center bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                          />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={
+                          filteredStudents.length === 0 ||
+                          !isAssessmentEditable ||
+                          isApplyingQuickMax ||
+                          isSavingMarks
+                        }
+                        onClick={handleQuickMaxMarksOneClick}
+                        className="h-8 px-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                        title={
+                          quickMaxMode === 'fill_max_scores'
+                            ? `Set ${quickMaxTarget === 'all' ? 'all enabled components' : COMPONENT_METADATA[quickMaxTarget].label} to max marks for ${filteredStudents.length} student(s) and save`
+                            : `Apply max scale to ${filteredStudents.length} student(s) and save`
+                        }
+                      >
+                        <CheckCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>
+                          {isApplyingQuickMax
+                            ? 'Applying...'
+                            : quickMaxMode === 'fill_max_scores'
+                              ? `Set Max Marks (${filteredStudents.length})`
+                              : `Apply Max Scale (${filteredStudents.length})`}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {classStudents.length === 0 ? (

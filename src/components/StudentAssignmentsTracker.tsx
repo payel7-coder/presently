@@ -15,6 +15,9 @@ import {
   StudentCourseworkSummary,
   validateCourseworkInput,
   validateEvaluationScore,
+  buildBulkGradeEvaluationsPayload,
+  BulkGradeTargetMode,
+  hasStudentSubmittedAssignment,
 } from '../utils/courseworkLogic';
 import {
   calculateStudentAttendanceStats,
@@ -27,6 +30,7 @@ import {
   Download,
   Trash2,
   CheckCircle2,
+  CheckCheck,
   AlertCircle,
   X,
   Save,
@@ -99,6 +103,9 @@ export const StudentAssignmentsTracker: React.FC<StudentAssignmentsTrackerProps>
   const [drafts, setDrafts] = useState<Record<string, DraftEvaluationEntry>>({});
   const [dirtyStudentIds, setDirtyStudentIds] = useState<Set<string>>(new Set());
   const [isSavingEvaluations, setIsSavingEvaluations] = useState(false);
+  const [bulkMarksInput, setBulkMarksInput] = useState<string>('');
+  const [bulkGradeMode, setBulkGradeMode] = useState<BulkGradeTargetMode>('submitted_zero_unsubmitted');
+  const [isBulkGrading, setIsBulkGrading] = useState(false);
   const [evalFeedbackBanner, setEvalFeedbackBanner] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -286,6 +293,10 @@ export const StudentAssignmentsTracker: React.FC<StudentAssignmentsTrackerProps>
     setDirtyStudentIds(new Set());
     setConfirmDeleteId(null);
   }, [activeCoursework?.id, activeCourseStudents, studentEvaluations]);
+
+  useEffect(() => {
+    setBulkMarksInput(activeCoursework ? String(activeCoursework.maxMarks) : '');
+  }, [activeCoursework?.id, activeCoursework?.maxMarks]);
 
   const activeProgress = useMemo(() => {
     if (!activeCoursework) return null;
@@ -512,6 +523,89 @@ export const StudentAssignmentsTracker: React.FC<StudentAssignmentsTrackerProps>
         }));
       }
     });
+  };
+
+  const bulkDraftCounts = useMemo(() => {
+    let submitted = 0;
+    let unsubmitted = 0;
+    activeCourseStudents.forEach(stu => {
+      const st = drafts[stu.id]?.status || 'pending';
+      if (hasStudentSubmittedAssignment(st)) {
+        submitted++;
+      } else {
+        unsubmitted++;
+      }
+    });
+    return { submitted, unsubmitted };
+  }, [activeCourseStudents, drafts]);
+
+  const handleGradeAllOneClick = async () => {
+    if (!activeCoursework || activeCourseStudents.length === 0) return;
+    setEvalFeedbackBanner(null);
+
+    const parsedMarks =
+      bulkMarksInput.trim() === '' ? activeCoursework.maxMarks : Number(bulkMarksInput);
+
+    const existingStatusByStudentId: Record<string, AssignmentSubmissionStatus | undefined> = {};
+    const existingFeedbackByStudentId: Record<string, string | undefined> = {};
+    activeCourseStudents.forEach(stu => {
+      existingStatusByStudentId[stu.id] = drafts[stu.id]?.status || 'pending';
+      existingFeedbackByStudentId[stu.id] = drafts[stu.id]?.feedback;
+    });
+
+    const bulkResult = buildBulkGradeEvaluationsPayload({
+      coursework: activeCoursework,
+      students,
+      targetMarks: parsedMarks,
+      mode: bulkGradeMode,
+      existingStatusByStudentId,
+      existingFeedbackByStudentId,
+    });
+
+    if (!bulkResult.valid) {
+      setEvalFeedbackBanner({
+        type: 'error',
+        message: bulkResult.error || `Enter marks between 0 and ${activeCoursework.maxMarks}.`,
+      });
+      return;
+    }
+
+    setIsBulkGrading(true);
+    try {
+      setDrafts(prev => {
+        const next = { ...prev };
+        bulkResult.entries.forEach(entry => {
+          next[entry.studentId] = {
+            status: entry.status,
+            marksInput: String(entry.marksObtained),
+            feedback: prev[entry.studentId]?.feedback || '',
+          };
+        });
+        return next;
+      });
+      await saveStudentEvaluations(activeCoursework.id, bulkResult.entries);
+      setDirtyStudentIds(new Set());
+      setEvalFeedbackBanner({
+        type: 'success',
+        message:
+          bulkGradeMode === 'submitted_zero_unsubmitted'
+            ? `Graded ${bulkResult.gradedCount} submitted student${
+                bulkResult.gradedCount === 1 ? '' : 's'
+              } (${parsedMarks}/${activeCoursework.maxMarks}) and assigned 0 marks to ${
+                bulkResult.zeroedCount
+              } unsubmitted student${bulkResult.zeroedCount === 1 ? '' : 's'}.`
+            : `Graded all ${bulkResult.entries.length} student${
+                bulkResult.entries.length === 1 ? '' : 's'
+              } (${parsedMarks}/${activeCoursework.maxMarks} marks).`,
+      });
+    } catch (err: any) {
+      setEvalFeedbackBanner({
+        type: 'error',
+        message: err?.message || 'Unable to grade students.',
+      });
+    } finally {
+      setIsBulkGrading(false);
+    }
   };
 
   const handleExportCsv = () => {
@@ -919,41 +1013,122 @@ export const StudentAssignmentsTracker: React.FC<StudentAssignmentsTrackerProps>
 
                   {/* Evaluation Ledger Card */}
                   <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                    <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {(['all', 'pending', 'submitted', 'late', 'graded', 'missing'] as const).map(
-                          st => (
-                            <button
-                              key={st}
-                              type="button"
-                              onClick={() => setStatusFilter(st)}
-                              className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap ${
-                                statusFilter === st
-                                  ? 'bg-slate-900 text-white'
-                                  : 'text-slate-600 hover:bg-slate-100'
-                              }`}
-                            >
-                              {st}
-                            </button>
-                          )
-                        )}
+                    <div className="p-4 border-b border-slate-200 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(['all', 'pending', 'submitted', 'late', 'graded', 'missing'] as const).map(
+                            st => (
+                              <button
+                                key={st}
+                                type="button"
+                                onClick={() => setStatusFilter(st)}
+                                className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap ${
+                                  statusFilter === st
+                                    ? 'bg-slate-900 text-white'
+                                    : 'text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                {st}
+                              </button>
+                            )
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {dirtyStudentIds.size > 0 && (
+                            <span className="text-xs font-medium text-amber-700 tabular-nums whitespace-nowrap">
+                              {dirtyStudentIds.size} unsaved edit{dirtyStudentIds.size === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleSaveEvaluations}
+                            disabled={
+                              isSavingEvaluations ||
+                              isBulkGrading ||
+                              activeCourseStudents.length === 0
+                            }
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>{isSavingEvaluations ? 'Saving...' : 'Save Evaluations'}</span>
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
-                        {dirtyStudentIds.size > 0 && (
-                          <span className="text-xs font-medium text-amber-700 tabular-nums whitespace-nowrap">
-                            {dirtyStudentIds.size} unsaved edit{dirtyStudentIds.size === 1 ? '' : 's'}
+                      {/* Customized 1-Click Quick Grading Control Bar */}
+                      <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label
+                            htmlFor="bulk-grade-scope-select"
+                            className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 shrink-0"
+                          >
+                            Quick Grade
+                          </label>
+                          <select
+                            id="bulk-grade-scope-select"
+                            aria-label="Bulk grading mode"
+                            value={bulkGradeMode}
+                            onChange={e => setBulkGradeMode(e.target.value as BulkGradeTargetMode)}
+                            className="h-8 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                          >
+                            <option value="submitted_zero_unsubmitted">
+                              Submitted only (unsubmitted = 0)
+                            </option>
+                            <option value="all">All students</option>
+                          </select>
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            {bulkGradeMode === 'submitted_zero_unsubmitted'
+                              ? `${bulkDraftCounts.submitted} submitted · ${bulkDraftCounts.unsubmitted} not submitted → 0`
+                              : `${activeCourseStudents.length} active students`}
                           </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleSaveEvaluations}
-                          disabled={isSavingEvaluations || activeCourseStudents.length === 0}
-                          className="inline-flex items-center gap-1.5 h-9 px-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          <span>{isSavingEvaluations ? 'Saving...' : 'Save Evaluations'}</span>
-                        </button>
+                        </div>
+
+                        <div className="inline-flex items-center justify-between sm:justify-start rounded-lg border border-slate-200 bg-slate-50 p-0.5 self-start sm:self-auto">
+                          <div className="inline-flex items-center">
+                            <label htmlFor="bulk-grade-marks-input" className="sr-only">
+                              Marks for submitted or all students
+                            </label>
+                            <input
+                              id="bulk-grade-marks-input"
+                              type="number"
+                              min={0}
+                              max={activeCoursework.maxMarks}
+                              step="0.5"
+                              value={bulkMarksInput}
+                              onChange={e => setBulkMarksInput(e.target.value)}
+                              aria-label="Bulk grade score"
+                              className="w-14 h-8 px-2 text-xs font-mono font-semibold text-center bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                            />
+                            <span className="px-2 text-[11px] font-mono text-slate-500">
+                              /{activeCoursework.maxMarks}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleGradeAllOneClick}
+                            disabled={
+                              isBulkGrading ||
+                              isSavingEvaluations ||
+                              activeCourseStudents.length === 0
+                            }
+                            className="inline-flex items-center gap-1.5 h-8 px-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0"
+                            title={
+                              bulkGradeMode === 'submitted_zero_unsubmitted'
+                                ? `Grade ${bulkDraftCounts.submitted} submitted student(s) and set ${bulkDraftCounts.unsubmitted} unsubmitted student(s) to 0`
+                                : `Mark all ${activeCourseStudents.length} students as Graded with this score`
+                            }
+                          >
+                            <CheckCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>
+                              {isBulkGrading
+                                ? 'Grading...'
+                                : bulkGradeMode === 'submitted_zero_unsubmitted'
+                                  ? `Grade Submitted (${bulkDraftCounts.submitted})`
+                                  : `Grade All (${activeCourseStudents.length})`}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
 

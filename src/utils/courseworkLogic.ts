@@ -344,3 +344,109 @@ export function exportCourseworkEvaluationsToCSV(params: {
 
   return rows.join('\n');
 }
+
+export type BulkGradeTargetMode = 'all' | 'submitted_zero_unsubmitted';
+
+export interface BulkGradeEvaluationItem {
+  studentId: string;
+  status: AssignmentSubmissionStatus;
+  marksObtained: number;
+  feedback?: string;
+}
+
+export interface BulkGradePayloadResult {
+  valid: boolean;
+  error?: string;
+  gradedCount: number;
+  zeroedCount: number;
+  entries: BulkGradeEvaluationItem[];
+}
+
+export function hasStudentSubmittedAssignment(
+  status?: AssignmentSubmissionStatus
+): boolean {
+  return status === 'submitted' || status === 'late' || status === 'graded';
+}
+
+/**
+ * Builds a validated bulk-grade payload:
+ * - 'submitted_zero_unsubmitted': Grades students with status 'submitted' | 'late' | 'graded'
+ *   with targetMarks, and sets non-submitted students ('pending' | 'missing') to 'missing' with 0.
+ * - 'all': Marks all active students as 'graded' with targetMarks.
+ */
+export function buildBulkGradeEvaluationsPayload(params: {
+  coursework: CourseworkAssignment;
+  students: Student[];
+  targetMarks: number | null | undefined;
+  mode?: BulkGradeTargetMode;
+  existingStatusByStudentId?: Record<string, AssignmentSubmissionStatus | undefined>;
+  existingFeedbackByStudentId?: Record<string, string | undefined>;
+}): BulkGradePayloadResult {
+  const {
+    coursework,
+    students,
+    targetMarks,
+    mode = 'all',
+    existingStatusByStudentId,
+    existingFeedbackByStudentId,
+  } = params;
+
+  if (targetMarks === null || targetMarks === undefined || !Number.isFinite(Number(targetMarks))) {
+    return {
+      valid: false,
+      error: `Enter a valid mark between 0 and ${coursework.maxMarks}.`,
+      gradedCount: 0,
+      zeroedCount: 0,
+      entries: [],
+    };
+  }
+
+  const numericMarks = Number(targetMarks);
+  const check = validateEvaluationScore(numericMarks, coursework.maxMarks);
+  if (!check.valid) {
+    return {
+      valid: false,
+      error: check.error,
+      gradedCount: 0,
+      zeroedCount: 0,
+      entries: [],
+    };
+  }
+
+  const activeClassStudents = [...students]
+    .filter(s => s.classId === coursework.classId && s.status === 'active')
+    .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }));
+
+  let gradedCount = 0;
+  let zeroedCount = 0;
+
+  const entries: BulkGradeEvaluationItem[] = activeClassStudents.map(stu => {
+    const currentStatus = existingStatusByStudentId?.[stu.id] || 'pending';
+    const feedback = existingFeedbackByStudentId?.[stu.id]?.trim() || undefined;
+
+    if (mode === 'submitted_zero_unsubmitted' && !hasStudentSubmittedAssignment(currentStatus)) {
+      zeroedCount++;
+      return {
+        studentId: stu.id,
+        status: 'missing',
+        marksObtained: 0,
+        feedback,
+      };
+    }
+
+    gradedCount++;
+    return {
+      studentId: stu.id,
+      status: 'graded',
+      marksObtained: numericMarks,
+      feedback,
+    };
+  });
+
+  return {
+    valid: true,
+    gradedCount,
+    zeroedCount,
+    entries,
+  };
+}

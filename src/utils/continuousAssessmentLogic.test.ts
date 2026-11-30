@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BTEB_CURRICULUM_2022_SUBJECTS } from '../data/btebCurriculum';
 import {
+  applyQuickMaxMarksToDrafts,
   buildContinuousConfigId,
   calculateContinuousAssessmentScore,
+  calculateContinuousLedgerSummaryStats,
+  calculateCourseworkAssignmentSummaryStats,
   computeSyncedComponentScores,
+  ContinuousStudentDraft,
   getBtebContinuousMarkDistribution,
   getDefaultContinuousAssessmentConfig,
   isMarkSnapshotOutdated,
   normalizeComponentPercentage,
+  resolveLetterGrade,
   validateComponentScoreInput,
   validateContinuousAssessmentConfig,
 } from './continuousAssessmentLogic';
@@ -212,6 +217,14 @@ test('configurations are isolated subject-wise, semester-wise, and T.C vs P.C in
     semester: '1st',
     assessmentType: 'TC',
   });
+  assert.equal(activeConfig.components.midExam.maxMarks, 30);
+
+  const activePcConfig = getDefaultContinuousAssessmentConfig({
+    subject: math1,
+    semester: '1st',
+    assessmentType: 'PC',
+  });
+  assert.equal(activePcConfig.components.midExam.maxMarks, 30);
   const savedMarkWithOldRule: StudentContinuousAssessmentMark = {
     id: 'm1',
     semester: '1st',
@@ -366,3 +379,203 @@ test('computeSyncedComponentScores accurately pulls part-specific Attendance % a
   assert.equal(syncedPC.s1.attendanceSessionsCount, 1);
   assert.equal(syncedPC.s1.assignmentsPct, null);
 });
+
+test('applyQuickMaxMarksToDrafts sets full max marks and updates max scales cleanly in one click', () => {
+  const math1 = BTEB_CURRICULUM_2022_SUBJECTS.find(s => s.code === '25911')!;
+  const config = getDefaultContinuousAssessmentConfig({
+    subject: math1,
+    semester: '1st',
+    assessmentType: 'TC',
+  });
+  config.components.project.enabled = false;
+  config.components.attendance.weight = 20;
+  config.components.assignments.weight = 30;
+  config.components.midExam.weight = 50; // midExam.maxMarks = 30
+
+  const initialDrafts: Record<string, ContinuousStudentDraft> = {
+    s1: {
+      attendanceScore: '85',
+      attendanceMax: '100',
+      assignmentsScore: '16',
+      assignmentsMax: '20',
+      midExamScore: '0',
+      midExamMax: '30',
+      projectScore: '0',
+      projectMax: '100',
+    },
+    s2: {
+      attendanceScore: '70',
+      attendanceMax: '100',
+      assignmentsScore: '12',
+      assignmentsMax: '20',
+      midExamScore: '10',
+      midExamMax: '30',
+      projectScore: '0',
+      projectMax: '100',
+    },
+  };
+
+  // 1. Disabled component rejected safely
+  const disabledRes = applyQuickMaxMarksToDrafts({
+    targetStudentIds: ['s1', 's2'],
+    allStudentIds: ['s1', 's2'],
+    currentDrafts: initialDrafts,
+    config,
+    target: 'project',
+    mode: 'fill_max_scores',
+  });
+  assert.equal(disabledRes.valid, false);
+
+  // 2. Single component full max marks ('midExam') preserves attendance & assignments
+  const midRes = applyQuickMaxMarksToDrafts({
+    targetStudentIds: ['s1', 's2'],
+    allStudentIds: ['s1', 's2'],
+    currentDrafts: initialDrafts,
+    config,
+    target: 'midExam',
+    mode: 'fill_max_scores',
+  });
+  assert.equal(midRes.valid, true);
+  assert.equal(midRes.updatedStudentCount, 2);
+  assert.deepEqual(midRes.targetKeys, ['midExam']);
+  assert.equal(midRes.drafts.s1.midExamScore, '30');
+  assert.equal(midRes.drafts.s1.midExamMax, '30');
+  assert.equal(midRes.drafts.s1.attendanceScore, '85');
+  assert.equal(midRes.drafts.s2.midExamScore, '30');
+  assert.equal(midRes.drafts.s2.assignmentsScore, '12');
+
+  // 3. All enabled components full max marks for subset of students
+  const allRes = applyQuickMaxMarksToDrafts({
+    targetStudentIds: ['s1'],
+    allStudentIds: ['s1', 's2'],
+    currentDrafts: initialDrafts,
+    config,
+    target: 'all',
+    mode: 'fill_max_scores',
+  });
+  assert.equal(allRes.valid, true);
+  assert.equal(allRes.updatedStudentCount, 1);
+  assert.deepEqual(allRes.targetKeys, ['attendance', 'assignments', 'midExam']);
+  assert.equal(allRes.drafts.s1.attendanceScore, '100');
+  assert.equal(allRes.drafts.s1.assignmentsScore, '20');
+  assert.equal(allRes.drafts.s1.midExamScore, '30');
+  assert.equal(allRes.drafts.s1.projectScore, '0'); // disabled untouched
+  assert.equal(allRes.drafts.s2.midExamScore, '10'); // non-target student untouched
+
+  // 4. Update max scale clamps higher obtained marks safely
+  const scaleRes = applyQuickMaxMarksToDrafts({
+    targetStudentIds: ['s1', 's2'],
+    allStudentIds: ['s1', 's2'],
+    currentDrafts: midRes.drafts,
+    config,
+    target: 'midExam',
+    mode: 'apply_max_scale',
+    customMaxScale: 20,
+  });
+  assert.equal(scaleRes.valid, true);
+  assert.equal(scaleRes.drafts.s1.midExamMax, '20');
+  assert.equal(scaleRes.drafts.s1.midExamScore, '20'); // clamped from 30 -> 20
+});
+
+test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSummaryStats compute submissions, averages, and A-F distribution accurately', () => {
+  assert.equal(resolveLetterGrade(92), 'A');
+  assert.equal(resolveLetterGrade(75), 'B');
+  assert.equal(resolveLetterGrade(64), 'C');
+  assert.equal(resolveLetterGrade(48), 'D');
+  assert.equal(resolveLetterGrade(32), 'F');
+
+  const math1 = BTEB_CURRICULUM_2022_SUBJECTS.find(s => s.code === '25911')!;
+  const config = getDefaultContinuousAssessmentConfig({
+    subject: math1,
+    semester: '1st',
+    assessmentType: 'TC',
+  });
+  config.maxContinuousMarks = 60;
+
+  const students: Student[] = [
+    { id: 's1', rollNumber: '101', name: 'Nafis', email: 's1@edu', gender: 'Male', classId: 'c1', status: 'active' },
+    { id: 's2', rollNumber: '102', name: 'Sadia', email: 's2@edu', gender: 'Female', classId: 'c1', status: 'active' },
+    { id: 's3', rollNumber: '103', name: 'Mahmud', email: 's3@edu', gender: 'Male', classId: 'c1', status: 'active' },
+    { id: 's4', rollNumber: '104', name: 'Farhana', email: 's4@edu', gender: 'Female', classId: 'c1', status: 'active' },
+  ];
+
+  // s1 = 90% (A), s2 = 75% (B), s3 = 60% (C), s4 = 0 untouched/pending
+  const drafts: Record<string, ContinuousStudentDraft> = {
+    s1: { attendanceScore: '90', attendanceMax: '100', assignmentsScore: '90', assignmentsMax: '100', midExamScore: '27', midExamMax: '30', projectScore: '90', projectMax: '100' },
+    s2: { attendanceScore: '75', attendanceMax: '100', assignmentsScore: '75', assignmentsMax: '100', midExamScore: '22.5', midExamMax: '30', projectScore: '75', projectMax: '100' },
+    s3: { attendanceScore: '60', attendanceMax: '100', assignmentsScore: '60', assignmentsMax: '100', midExamScore: '18', midExamMax: '30', projectScore: '60', projectMax: '100' },
+    s4: { attendanceScore: '0', attendanceMax: '100', assignmentsScore: '0', assignmentsMax: '100', midExamScore: '0', midExamMax: '30', projectScore: '0', projectMax: '100' },
+  };
+
+  const calculations: Record<string, ReturnType<typeof calculateContinuousAssessmentScore>> = {};
+  students.forEach(s => {
+    calculations[s.id] = calculateContinuousAssessmentScore({
+      config,
+      scores: {
+        attendance: { obtained: Number(drafts[s.id].attendanceScore), max: 100 },
+        assignments: { obtained: Number(drafts[s.id].assignmentsScore), max: 100 },
+        midExam: { obtained: Number(drafts[s.id].midExamScore), max: 30 },
+        project: { obtained: Number(drafts[s.id].projectScore), max: 100 },
+      },
+    });
+  });
+
+  const ledgerStats = calculateContinuousLedgerSummaryStats({
+    scopeLabel: '25911 · T.C',
+    students,
+    config,
+    drafts,
+    calculations,
+    savedStudentIds: new Set(['s1']),
+  });
+
+  assert.equal(ledgerStats.totalStudents, 4);
+  assert.equal(ledgerStats.submittedCount, 3);
+  assert.equal(ledgerStats.pendingCount, 1);
+  assert.equal(ledgerStats.submissionRate, 75);
+  assert.equal(ledgerStats.averagePercentage, 75); // (90 + 75 + 60) / 3 = 75
+  assert.equal(ledgerStats.averageMarks, 45); // 75% of 60 = 45
+  assert.equal(ledgerStats.highestMarks, 54);
+  assert.equal(ledgerStats.lowestMarks, 36);
+  assert.deepEqual(
+    ledgerStats.gradeDistribution.map(g => ({ grade: g.grade, count: g.count })),
+    [
+      { grade: 'A', count: 1 },
+      { grade: 'B', count: 1 },
+      { grade: 'C', count: 1 },
+      { grade: 'D', count: 0 },
+      { grade: 'F', count: 0 },
+    ]
+  );
+
+  const cw: CourseworkAssignment = {
+    id: 'cw-1',
+    title: 'Problem Set 1',
+    subjectId: 'bteb-25911',
+    classId: 'c1',
+    part: 'theory',
+    teacherId: 't1',
+    assignedDate: '2026-11-01',
+    dueDate: '2026-11-10',
+    maxMarks: 20,
+    createdAt: '',
+  };
+  const evals: StudentAssignmentEvaluation[] = [
+    { id: 'e1', courseworkId: 'cw-1', studentId: 's1', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'graded', marksObtained: 18 }, // 90% -> A
+    { id: 'e2', courseworkId: 'cw-1', studentId: 's2', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'submitted' }, // submitted, ungraded
+    { id: 'e3', courseworkId: 'cw-1', studentId: 's3', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'missing', marksObtained: 0 }, // 0% -> F
+  ];
+  const cwStats = calculateCourseworkAssignmentSummaryStats({
+    coursework: cw,
+    students,
+    evaluations: evals,
+  });
+  assert.equal(cwStats.submittedCount, 2); // s1 graded + s2 submitted
+  assert.equal(cwStats.evaluatedCount, 2); // s1 graded (18) + s3 missing (0)
+  assert.equal(cwStats.averageMarks, 9);
+  assert.equal(cwStats.averagePercentage, 45);
+  assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'A')?.count, 1);
+  assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'F')?.count, 1);
+});
+
+

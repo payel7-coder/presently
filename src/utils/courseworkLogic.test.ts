@@ -7,6 +7,8 @@ import {
   calculateStudentCourseworkSummary,
   filterVisibleCoursework,
   exportCourseworkEvaluationsToCSV,
+  buildBulkGradeEvaluationsPayload,
+  hasStudentSubmittedAssignment,
 } from './courseworkLogic';
 import {
   CourseworkAssignment,
@@ -207,4 +209,105 @@ test('exportCourseworkEvaluationsToCSV formats student marks and feedback cleanl
   assert.ok(csv.includes('# Assignment Evaluation Ledger: Lab 01'));
   assert.ok(csv.includes('28542 - Data Structure & Algorithm (PRACTICAL)'));
   assert.ok(csv.includes('"621001","Naimur Rahman","GRADED",19,20,"95.0%","Well structured code","2026-11-08"'));
+});
+
+test('buildBulkGradeEvaluationsPayload grades all active class students cleanly and validates score bounds', () => {
+  const cw: CourseworkAssignment = {
+    id: 'cw-bulk',
+    title: 'Lab Assignment 02',
+    subjectId: 'sub-1',
+    classId: 'c4',
+    part: 'practical',
+    teacherId: 't1',
+    assignedDate: '2026-11-01',
+    dueDate: '2026-11-07',
+    maxMarks: 20,
+    createdAt: '',
+  };
+  const students: Student[] = [
+    { id: 's2', rollNumber: '621002', name: 'Sadia', email: 's2@edu', gender: 'Female', classId: 'c4', status: 'active' },
+    { id: 's1', rollNumber: '621001', name: 'Nafis', email: 's1@edu', gender: 'Male', classId: 'c4', status: 'active' },
+    { id: 's3', rollNumber: '621003', name: 'Dropped', email: 's3@edu', gender: 'Male', classId: 'c4', status: 'inactive' },
+    { id: 's4', rollNumber: '621004', name: 'Other Class', email: 's4@edu', gender: 'Male', classId: 'c1', status: 'active' },
+  ];
+
+  const invalidHigh = buildBulkGradeEvaluationsPayload({
+    coursework: cw,
+    students,
+    targetMarks: 25,
+  });
+  assert.equal(invalidHigh.valid, false);
+  assert.equal(invalidHigh.entries.length, 0);
+
+  const invalidNeg = buildBulkGradeEvaluationsPayload({
+    coursework: cw,
+    students,
+    targetMarks: -1,
+  });
+  assert.equal(invalidNeg.valid, false);
+
+  const valid = buildBulkGradeEvaluationsPayload({
+    coursework: cw,
+    students,
+    targetMarks: 20,
+    existingFeedbackByStudentId: { s1: 'Great work' },
+  });
+  assert.equal(valid.valid, true);
+  assert.equal(valid.gradedCount, 2);
+  assert.equal(valid.zeroedCount, 0);
+  assert.equal(valid.entries.length, 2);
+  assert.deepEqual(valid.entries, [
+    { studentId: 's1', status: 'graded', marksObtained: 20, feedback: 'Great work' },
+    { studentId: 's2', status: 'graded', marksObtained: 20, feedback: undefined },
+  ]);
+});
+
+test('buildBulkGradeEvaluationsPayload submitted_zero_unsubmitted grades submitted students and gives 0 to unsubmitted', () => {
+  assert.equal(hasStudentSubmittedAssignment('submitted'), true);
+  assert.equal(hasStudentSubmittedAssignment('late'), true);
+  assert.equal(hasStudentSubmittedAssignment('graded'), true);
+  assert.equal(hasStudentSubmittedAssignment('pending'), false);
+  assert.equal(hasStudentSubmittedAssignment('missing'), false);
+
+  const cw: CourseworkAssignment = {
+    id: 'cw-sub',
+    title: 'Lab Assignment 03',
+    subjectId: 'sub-1',
+    classId: 'c4',
+    part: 'practical',
+    teacherId: 't1',
+    assignedDate: '2026-11-01',
+    dueDate: '2026-11-07',
+    maxMarks: 20,
+    createdAt: '',
+  };
+  const students: Student[] = [
+    { id: 's1', rollNumber: '621001', name: 'Nafis', email: 's1@edu', gender: 'Male', classId: 'c4', status: 'active' },
+    { id: 's2', rollNumber: '621002', name: 'Sadia', email: 's2@edu', gender: 'Female', classId: 'c4', status: 'active' },
+    { id: 's3', rollNumber: '621003', name: 'Mahmud', email: 's3@edu', gender: 'Male', classId: 'c4', status: 'active' },
+    { id: 's4', rollNumber: '621004', name: 'Farhana', email: 's4@edu', gender: 'Female', classId: 'c4', status: 'active' },
+  ];
+
+  const result = buildBulkGradeEvaluationsPayload({
+    coursework: cw,
+    students,
+    targetMarks: 18,
+    mode: 'submitted_zero_unsubmitted',
+    existingStatusByStudentId: {
+      s1: 'submitted',
+      s2: 'late',
+      s3: 'pending',
+      s4: 'missing',
+    },
+  });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.gradedCount, 2);
+  assert.equal(result.zeroedCount, 2);
+  assert.deepEqual(result.entries, [
+    { studentId: 's1', status: 'graded', marksObtained: 18, feedback: undefined },
+    { studentId: 's2', status: 'graded', marksObtained: 18, feedback: undefined },
+    { studentId: 's3', status: 'missing', marksObtained: 0, feedback: undefined },
+    { studentId: 's4', status: 'missing', marksObtained: 0, feedback: undefined },
+  ]);
 });
