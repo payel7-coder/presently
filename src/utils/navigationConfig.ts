@@ -2,6 +2,7 @@ export type NavIconKey =
   | 'book-open'
   | 'user-check'
   | 'clipboard-list'
+  | 'file-check'
   | 'award'
   | 'receipt'
   | 'bar-chart-3'
@@ -39,6 +40,13 @@ export const TEACHER_NAV_ITEMS: NavMenuItem[] = [
     icon: 'clipboard-list',
   },
   {
+    id: 'mid-exam',
+    label: 'Mid Exam',
+    shortLabel: 'Mid Exam',
+    description: 'Record & grade midterm exam marks',
+    icon: 'file-check',
+  },
+  {
     id: 'continuous-assessment',
     label: 'Assessment',
     shortLabel: 'Marks',
@@ -71,14 +79,14 @@ export const TEACHER_NAV_ITEMS: NavMenuItem[] = [
 export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
   {
     id: 'admin-assignments',
-    label: 'Subject Allocation',
+    label: 'Allocations',
     shortLabel: 'Allocate',
     description: 'Faculty assignments & user approvals',
     icon: 'school',
   },
   {
     id: 'admin-classes',
-    label: 'Batches & Students',
+    label: 'Batches',
     shortLabel: 'Students',
     description: 'Semester batches & student directory',
     icon: 'users',
@@ -89,6 +97,13 @@ export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Tasks',
     description: 'Coursework tracker & grading',
     icon: 'clipboard-list',
+  },
+  {
+    id: 'mid-exam',
+    label: 'Mid Exam',
+    shortLabel: 'Mid Exam',
+    description: 'Record & grade midterm exam marks',
+    icon: 'file-check',
   },
   {
     id: 'continuous-assessment',

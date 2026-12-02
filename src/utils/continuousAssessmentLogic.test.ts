@@ -24,6 +24,7 @@ import {
   Student,
   StudentAssignmentEvaluation,
   StudentContinuousAssessmentMark,
+  StudentMidExamMark,
 } from '../types/attendance';
 
 test('getBtebContinuousMarkDistribution distinguishes Theory-only, Practical-only, and Combined BTEB 2022 subjects', () => {
@@ -577,5 +578,89 @@ test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSum
   assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'A')?.count, 1);
   assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'F')?.count, 1);
 });
+
+test('computeSyncedComponentScores imports saved Mid Exam marks per subject part and semester without cross-bleeding', () => {
+  const students: Student[] = [
+    { id: 's1', rollNumber: '101', name: 'Nafis', email: 's1@edu', gender: 'Male', classId: 'c1', status: 'active' },
+    { id: 's2', rollNumber: '102', name: 'Sadia', email: 's2@edu', gender: 'Female', classId: 'c1', status: 'active' },
+  ];
+  const midExamMarks: StudentMidExamMark[] = [
+    {
+      id: 'mid-mark-1st__bteb-25911__theory__s1',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'c1',
+      part: 'theory',
+      studentId: 's1',
+      status: 'present',
+      marksObtained: 26,
+      fullMarks: 30,
+      updatedAt: '2026-11-20',
+    },
+    {
+      id: 'mid-mark-1st__bteb-25911__theory__s2',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'c1',
+      part: 'theory',
+      studentId: 's2',
+      status: 'absent',
+      marksObtained: 0,
+      fullMarks: 30,
+      updatedAt: '2026-11-20',
+    },
+    {
+      // Practical mid exam mark should not bleed into T.C sync
+      id: 'mid-mark-1st__bteb-25911__practical__s1',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'c1',
+      part: 'practical',
+      studentId: 's1',
+      status: 'present',
+      marksObtained: 19,
+      fullMarks: 25,
+      updatedAt: '2026-11-20',
+    },
+  ];
+
+  const syncedTC = computeSyncedComponentScores({
+    students,
+    subjectId: 'bteb-25911',
+    assessmentType: 'TC',
+    semester: '1st',
+    sessions: [],
+    records: [],
+    courseworkAssignments: [],
+    studentEvaluations: [],
+    midExamMarks,
+  });
+
+  assert.equal(syncedTC.s1.midExamScore, 26);
+  assert.equal(syncedTC.s1.midExamMax, 30);
+  assert.equal(syncedTC.s2.midExamScore, 0);
+  assert.equal(syncedTC.s2.midExamMax, 30);
+
+  const syncedPC = computeSyncedComponentScores({
+    students,
+    subjectId: 'bteb-25911',
+    assessmentType: 'PC',
+    semester: '1st',
+    sessions: [],
+    records: [],
+    courseworkAssignments: [],
+    studentEvaluations: [],
+    midExamMarks,
+  });
+
+  assert.equal(syncedPC.s1.midExamScore, 19);
+  assert.equal(syncedPC.s1.midExamMax, 25);
+  assert.equal(syncedPC.s2.midExamScore, null);
+  assert.equal(syncedPC.s2.midExamMax, null);
+});
+
 
 

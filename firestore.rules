@@ -76,6 +76,30 @@ service cloud.firestore {
         && request.resource.data.maxContinuousMarks is number;
     }
 
+    match /midExamConfigs/{configId} {
+      allow read: if true;
+      allow write: if request.resource.data.semester is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.part in ['theory', 'practical']
+        && request.resource.data.examTitle is string
+        && request.resource.data.examDate is string
+        && request.resource.data.fullMarks is number
+        && request.resource.data.fullMarks > 0
+        && request.resource.data.passMarks is number
+        && request.resource.data.passMarks >= 0;
+    }
+
+    match /midExamMarks/{markId} {
+      allow read: if true;
+      allow write: if request.resource.data.semester is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.studentId is string
+        && request.resource.data.part in ['theory', 'practical']
+        && request.resource.data.status in ['present', 'absent', 'excused']
+        && request.resource.data.fullMarks is number
+        && request.resource.data.fullMarks > 0;
+    }
+
     match /{document=**} {
       allow read, write: if true;
     }

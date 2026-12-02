@@ -10,13 +10,14 @@ import { BulkImportModal } from './components/BulkImportModal';
 import { LoginModal } from './components/LoginModal';
 import { AuthScreen } from './components/AuthScreen';
 import { StudentAssignmentsTracker } from './components/StudentAssignmentsTracker';
+import { MidExamMarksManager } from './components/MidExamMarksManager';
 import { ContinuousAssessmentManager } from './components/ContinuousAssessmentManager';
 import { FormFillupManager } from './components/FormFillupManager';
 import { StudentProfileView } from './components/StudentProfileView';
 import { UserProfileView } from './components/UserProfileView';
 import { ResetPasswordView } from './components/ResetPasswordView';
 import { extractResetRouteFromLocation } from './utils/passwordResetLogic';
-import { SubjectPart } from './types/attendance';
+import { AssessmentType, SubjectPart } from './types/attendance';
 
 function AttendanceApp() {
   const { currentUser, logout } = useAttendance();
@@ -126,6 +127,18 @@ function AttendanceApp() {
     setActiveTab('assignments');
   };
 
+  const handleOpenMidExam = (subjectId?: string, part?: SubjectPart) => {
+    setActiveSubjectId(subjectId);
+    setActiveSubjectPart(part);
+    setActiveTab('mid-exam');
+  };
+
+  const handleOpenContinuousAssessment = (subjectId?: string, assessmentType?: AssessmentType) => {
+    setActiveSubjectId(subjectId);
+    setActiveSubjectPart(assessmentType === 'PC' ? 'practical' : 'theory');
+    setActiveTab('continuous-assessment');
+  };
+
   const handleOpenFormFillup = (classId?: string) => {
     setActiveFormFillupClassId(classId);
     setActiveTab('form-fillup');
@@ -161,6 +174,7 @@ function AttendanceApp() {
                 onStartAttendance={handleStartAttendance}
                 onViewReports={handleViewReports}
                 onOpenAssignments={handleOpenAssignments}
+                onOpenMidExam={handleOpenMidExam}
                 onOpenFormFillup={handleOpenFormFillup}
                 onOpenUserProfile={() => setActiveTab('user-profile')}
                 onOpenBulkImport={() => handleOpenBulkImport()}
@@ -181,10 +195,18 @@ function AttendanceApp() {
                 initialPart={activeSubjectPart}
               />
             )}
+            {activeTab === 'mid-exam' && (
+              <MidExamMarksManager
+                initialSubjectId={activeSubjectId}
+                initialPart={activeSubjectPart}
+                onOpenContinuousAssessment={handleOpenContinuousAssessment}
+              />
+            )}
             {activeTab === 'continuous-assessment' && (
               <ContinuousAssessmentManager
                 initialSubjectId={activeSubjectId}
                 initialAssessmentType={activeSubjectPart === 'practical' ? 'PC' : 'TC'}
+                onOpenMidExam={handleOpenMidExam}
               />
             )}
             {activeTab === 'form-fillup' && (
@@ -242,10 +264,18 @@ function AttendanceApp() {
                 initialPart={activeSubjectPart}
               />
             )}
+            {activeTab === 'mid-exam' && (
+              <MidExamMarksManager
+                initialSubjectId={activeSubjectId}
+                initialPart={activeSubjectPart}
+                onOpenContinuousAssessment={handleOpenContinuousAssessment}
+              />
+            )}
             {activeTab === 'continuous-assessment' && (
               <ContinuousAssessmentManager
                 initialSubjectId={activeSubjectId}
                 initialAssessmentType={activeSubjectPart === 'practical' ? 'PC' : 'TC'}
+                onOpenMidExam={handleOpenMidExam}
               />
             )}
             {activeTab === 'form-fillup' && (

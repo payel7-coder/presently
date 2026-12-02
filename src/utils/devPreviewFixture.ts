@@ -3,9 +3,11 @@ import {
   AttendanceSession,
   ContinuousAssessmentConfig,
   CourseworkAssignment,
+  MidExamConfig,
   Student,
   StudentAssignmentEvaluation,
   StudentContinuousAssessmentMark,
+  StudentMidExamMark,
   SubjectAssignment,
   User,
 } from '../types/attendance';
@@ -23,6 +25,8 @@ export interface DevPreviewDataset {
   studentEvaluations: StudentAssignmentEvaluation[];
   continuousAssessmentConfigs: ContinuousAssessmentConfig[];
   continuousAssessmentMarks: StudentContinuousAssessmentMark[];
+  midExamConfigs: MidExamConfig[];
+  midExamMarks: StudentMidExamMark[];
 }
 
 export function getDevPreviewRole(): DevPreviewRole | null {
@@ -358,6 +362,69 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     },
   ];
 
+  const midExamConfigs: MidExamConfig[] = [
+    {
+      id: 'mid-cfg-1st__bteb-25911__theory',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      examTitle: 'Theory Mid Examination',
+      examDate: yesterday,
+      fullMarks: 30,
+      passMarks: 12,
+      updatedAt: `${today}T08:15:00.000Z`,
+      updatedBy: teacherUser.email,
+    },
+  ];
+
+  const midExamMarks: StudentMidExamMark[] = [
+    {
+      id: 'mid-mark-1st__bteb-25911__theory__preview-stu-1',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      studentId: 'preview-stu-1',
+      status: 'present',
+      marksObtained: 26,
+      fullMarks: 30,
+      updatedAt: `${today}T08:20:00.000Z`,
+      updatedBy: teacherUser.email,
+    },
+    {
+      id: 'mid-mark-1st__bteb-25911__theory__preview-stu-2',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      studentId: 'preview-stu-2',
+      status: 'present',
+      marksObtained: 22,
+      fullMarks: 30,
+      updatedAt: `${today}T08:20:00.000Z`,
+      updatedBy: teacherUser.email,
+    },
+    {
+      id: 'mid-mark-1st__bteb-25911__theory__preview-stu-3',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'class-cst-1',
+      part: 'theory',
+      studentId: 'preview-stu-3',
+      status: 'absent',
+      marksObtained: 0,
+      fullMarks: 30,
+      remarks: 'Absent on exam day',
+      updatedAt: `${today}T08:20:00.000Z`,
+      updatedBy: teacherUser.email,
+    },
+  ];
+
   return {
     currentUser: role === 'admin' ? adminUser : teacherUser,
     users,
@@ -369,5 +436,7 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     studentEvaluations,
     continuousAssessmentConfigs,
     continuousAssessmentMarks,
+    midExamConfigs,
+    midExamMarks,
   };
 }

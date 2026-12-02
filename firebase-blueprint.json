@@ -261,6 +261,45 @@
         "updatedBy": { "type": "string", "description": "Teacher or admin email/name" }
       },
       "required": ["semester", "subjectId", "classId", "studentId", "assessmentType", "totalPercentage", "finalMarks", "maxContinuousMarks"]
+    },
+    "MidExamConfig": {
+      "title": "MidExamConfig",
+      "description": "Subject-wise, part-wise, and semester-wise Mid Examination configuration (title, date, full marks, pass marks)",
+      "type": "object",
+      "properties": {
+        "semester": { "type": "string", "description": "Semester label (1st-8th)" },
+        "subjectId": { "type": "string", "description": "Subject document ID" },
+        "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
+        "classId": { "type": "string", "description": "Class batch ID" },
+        "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "examTitle": { "type": "string", "description": "Mid examination title", "maxLength": 160 },
+        "examDate": { "type": "string", "description": "Exam date YYYY-MM-DD" },
+        "fullMarks": { "type": "number", "description": "Maximum marks for the mid examination (default 30)" },
+        "passMarks": { "type": "number", "description": "Minimum passing marks (default 40%)" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
+      },
+      "required": ["semester", "subjectId", "subjectCode", "classId", "part", "examTitle", "examDate", "fullMarks", "passMarks"]
+    },
+    "StudentMidExamMark": {
+      "title": "StudentMidExamMark",
+      "description": "Per-student Mid Examination attendance status and obtained marks",
+      "type": "object",
+      "properties": {
+        "semester": { "type": "string", "description": "Semester label (1st-8th)" },
+        "subjectId": { "type": "string", "description": "Subject document ID" },
+        "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
+        "classId": { "type": "string", "description": "Class batch ID" },
+        "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "studentId": { "type": "string", "description": "Student ID" },
+        "status": { "type": "string", "enum": ["present", "absent", "excused"], "description": "Exam attendance status" },
+        "marksObtained": { "type": "number", "description": "Obtained mid exam marks (0 when absent, null when pending)" },
+        "fullMarks": { "type": "number", "description": "Applicable mid exam full marks snapshot" },
+        "remarks": { "type": "string", "description": "Optional evaluation note", "maxLength": 300 },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
+      },
+      "required": ["semester", "subjectId", "classId", "part", "studentId", "status", "fullMarks"]
     }
   },
   "firestore": {
@@ -319,6 +358,14 @@
     "/continuousAssessmentMarks/{markId}": {
       "schema": "ContinuousAssessmentMark",
       "description": "Per-student continuous assessment component scores and calculated T.C or P.C marks"
+    },
+    "/midExamConfigs/{configId}": {
+      "schema": "MidExamConfig",
+      "description": "Subject-wise, part-wise, and semester-wise Mid Examination setup (title, date, full marks, pass marks)"
+    },
+    "/midExamMarks/{markId}": {
+      "schema": "StudentMidExamMark",
+      "description": "Per-student Mid Examination attendance statuses and marks"
     }
   }
 }

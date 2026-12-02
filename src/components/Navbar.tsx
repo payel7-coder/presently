@@ -26,6 +26,7 @@ import {
   X,
   ChevronRight,
   Award,
+  FileCheck2,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -43,6 +44,7 @@ const NAV_ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string 
   'book-open': BookOpen,
   'user-check': UserCheck,
   'clipboard-list': ClipboardList,
+  'file-check': FileCheck2,
   award: Award,
   receipt: Receipt,
   'bar-chart-3': BarChart3,
@@ -186,8 +188,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     type="button"
                     onClick={() => setActiveTab(item.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    title={item.label}
-                    className={`flex items-center gap-1.5 px-2.5 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    title={item.description}
+                    className={`flex items-center gap-1.5 px-2 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       isActive
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'

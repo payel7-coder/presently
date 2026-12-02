@@ -23,7 +23,8 @@ import {
   Receipt,
   UserCog,
   Pencil,
-  Percent
+  Percent,
+  FileCheck2,
 } from 'lucide-react';
 import { calculateSessionSummary, calculateDailyClassTargetProgress } from '../utils/attendanceLogic';
 import { DownloadRegisterModal } from './DownloadRegisterModal';
@@ -36,6 +37,7 @@ interface TeacherDashboardProps {
   onStartAttendance: (subjectId: string, part?: SubjectPart, date?: string) => void;
   onViewReports: (subjectId: string, part?: SubjectPart) => void;
   onOpenAssignments?: (subjectId?: string, part?: SubjectPart) => void;
+  onOpenMidExam?: (subjectId?: string, part?: SubjectPart) => void;
   onOpenFormFillup?: (classId?: string) => void;
   onOpenUserProfile?: () => void;
   onOpenBulkImport: () => void;
@@ -45,6 +47,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onStartAttendance,
   onViewReports,
   onOpenAssignments,
+  onOpenMidExam,
   onOpenFormFillup,
   onOpenUserProfile,
   onOpenBulkImport,
@@ -588,6 +591,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <span>Assignments</span>
               </button>
             )}
+            {teacherAssignments.length > 0 && onOpenMidExam && (
+              <button
+                type="button"
+                onClick={() => onOpenMidExam()}
+                className="inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                title="Enter and manage Mid Exam marks"
+              >
+                <FileCheck2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Mid Exam</span>
+              </button>
+            )}
             {teacherAssignments.length > 0 && (
               <button
                 type="button"
@@ -744,6 +758,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         aria-label={`Assignments for ${subject.name} (${part})`}
                       >
                         <ClipboardList className="w-4 h-4" />
+                      </button>
+                    )}
+                    {onOpenMidExam && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMidExam(subject.id, part)}
+                        className="h-9 w-9 inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors shrink-0"
+                        title="Input Mid Exam marks for this subject"
+                        aria-label={`Mid Exam marks for ${subject.name} (${part})`}
+                      >
+                        <FileCheck2 className="w-4 h-4" />
                       </button>
                     )}
                     <button

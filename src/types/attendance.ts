@@ -293,3 +293,37 @@ export interface StudentContinuousAssessmentMark {
   updatedAt: string;
   updatedBy?: string;
 }
+
+export type MidExamAttendanceStatus = 'present' | 'absent' | 'excused';
+
+export interface MidExamConfig {
+  id: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  classId: string;
+  part: SubjectPart;
+  examTitle: string;
+  examDate: string; // YYYY-MM-DD
+  fullMarks: number; // Default 30
+  passMarks: number; // Default 40% of fullMarks (12 out of 30)
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface StudentMidExamMark {
+  id: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  classId: string;
+  part: SubjectPart;
+  studentId: string;
+  status: MidExamAttendanceStatus;
+  marksObtained: number | null;
+  fullMarks: number;
+  remarks?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+

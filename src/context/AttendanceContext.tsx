@@ -15,9 +15,12 @@ import {
   FormFillupResponsibility,
   FormFillupResultStatus,
   FormFillupStudentRecord,
+  MidExamAttendanceStatus,
+  MidExamConfig,
   Student,
   StudentAssignmentEvaluation,
   StudentContinuousAssessmentMark,
+  StudentMidExamMark,
   Subject,
   SubjectAssignment,
   SubjectPart,
@@ -84,6 +87,14 @@ import {
   validateContinuousAssessmentConfig,
   COMPONENT_METADATA,
 } from '../utils/continuousAssessmentLogic';
+import {
+  buildMidExamConfigId,
+  buildMidExamMarkId,
+  canUserAccessMidExamPart,
+  getDefaultMidExamConfig,
+  validateMidExamConfigInput,
+  validateMidExamStudentScore,
+} from '../utils/midExamLogic';
 import { db, auth } from '../firebase/config';
 import {
   collection,
@@ -136,6 +147,8 @@ interface AttendanceContextType {
   formFillupRecords: FormFillupStudentRecord[];
   continuousAssessmentConfigs: ContinuousAssessmentConfig[];
   continuousAssessmentMarks: StudentContinuousAssessmentMark[];
+  midExamConfigs: MidExamConfig[];
+  midExamMarks: StudentMidExamMark[];
 
   // Permissions & Auth
   isAuthenticated: boolean;
@@ -271,6 +284,32 @@ interface AttendanceContextType {
     configOverride?: ContinuousAssessmentConfig;
   }) => Promise<StudentContinuousAssessmentMark[]>;
 
+  // Mid Exam Marks Entry actions
+  saveMidExamConfig: (input: {
+    semester: string;
+    subjectId: string;
+    subjectCode: string;
+    classId: string;
+    part: SubjectPart;
+    examTitle: string;
+    examDate: string;
+    fullMarks: number;
+    passMarks: number;
+  }) => Promise<MidExamConfig>;
+  saveMidExamMarks: (params: {
+    semester: string;
+    subjectId: string;
+    classId: string;
+    part: SubjectPart;
+    entries: Array<{
+      studentId: string;
+      status: MidExamAttendanceStatus;
+      marksObtained: number | null;
+      remarks?: string;
+    }>;
+    configOverride?: MidExamConfig;
+  }) => Promise<StudentMidExamMark[]>;
+
   resetToDefaultBTEBData: () => Promise<void>;
   clearAllDemoData: () => Promise<void>;
 }
@@ -347,6 +386,12 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [continuousAssessmentMarks, setContinuousAssessmentMarks] = useState<StudentContinuousAssessmentMark[]>(
     () => devPreviewDataRef.current?.continuousAssessmentMarks || []
   );
+  const [midExamConfigs, setMidExamConfigs] = useState<MidExamConfig[]>(
+    () => devPreviewDataRef.current?.midExamConfigs || []
+  );
+  const [midExamMarks, setMidExamMarks] = useState<StudentMidExamMark[]>(
+    () => devPreviewDataRef.current?.midExamMarks || []
+  );
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
 
   // Helper to initialize Firestore with BTEB 2022 classes & subjects only (no demo faculty/students)
@@ -389,6 +434,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let unsubFormRecords: () => void;
     let unsubAssessmentConfigs: () => void;
     let unsubAssessmentMarks: () => void;
+    let unsubMidExamConfigs: () => void;
+    let unsubMidExamMarks: () => void;
 
     try {
       // 1. Classes listener
@@ -518,6 +565,34 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setContinuousAssessmentMarks(list);
       }, err => console.warn('Continuous assessment marks listener fallback:', err));
 
+      // 15. Mid Exam Configs listener
+      unsubMidExamConfigs = onSnapshot(collection(db, 'midExamConfigs'), snapshot => {
+        const list: MidExamConfig[] = [];
+        snapshot.forEach(d => {
+          const data = d.data() as any;
+          list.push({
+            id: d.id,
+            ...data,
+            part: data.part === 'practical' ? 'practical' : 'theory',
+          });
+        });
+        setMidExamConfigs(list);
+      }, err => console.warn('Mid exam configs listener fallback:', err));
+
+      // 16. Mid Exam Marks listener
+      unsubMidExamMarks = onSnapshot(collection(db, 'midExamMarks'), snapshot => {
+        const list: StudentMidExamMark[] = [];
+        snapshot.forEach(d => {
+          const data = d.data() as any;
+          list.push({
+            id: d.id,
+            ...data,
+            part: data.part === 'practical' ? 'practical' : 'theory',
+          });
+        });
+        setMidExamMarks(list);
+      }, err => console.warn('Mid exam marks listener fallback:', err));
+
     } catch (e) {
       console.error('Error mounting Firestore real-time listeners:', e);
     }
@@ -537,6 +612,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       unsubFormRecords?.();
       unsubAssessmentConfigs?.();
       unsubAssessmentMarks?.();
+      unsubMidExamConfigs?.();
+      unsubMidExamMarks?.();
     };
   }, []);
 
@@ -2430,6 +2507,191 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return savedMarks;
   };
 
+  // Mid Exam Configuration & Student Marks actions
+  const saveMidExamConfig = async (input: {
+    semester: string;
+    subjectId: string;
+    subjectCode: string;
+    classId: string;
+    part: SubjectPart;
+    examTitle: string;
+    examDate: string;
+    fullMarks: number;
+    passMarks: number;
+  }): Promise<MidExamConfig> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to save mid exam setup.');
+    }
+
+    const hasPermission = canUserAccessMidExamPart({
+      user: currentUser,
+      subjectId: input.subjectId,
+      part: input.part,
+      assignments,
+    });
+    if (!hasPermission) {
+      throw new Error(
+        `Access Denied: You are not assigned to the ${input.part === 'practical' ? 'Practical' : 'Theory'} part of this subject.`
+      );
+    }
+
+    const validation = validateMidExamConfigInput({
+      examTitle: input.examTitle,
+      examDate: input.examDate,
+      fullMarks: input.fullMarks,
+      passMarks: input.passMarks,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid mid exam configuration.');
+    }
+
+    const configId = buildMidExamConfigId(input.semester, input.subjectId, input.part);
+    const savedConfig: MidExamConfig = {
+      id: configId,
+      semester: input.semester,
+      subjectId: input.subjectId,
+      subjectCode: input.subjectCode,
+      classId: input.classId,
+      part: input.part,
+      examTitle: input.examTitle.trim(),
+      examDate: input.examDate.trim(),
+      fullMarks: Number(input.fullMarks),
+      passMarks: Number(input.passMarks),
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser.email || currentUser.name || 'Faculty',
+    };
+
+    setMidExamConfigs(prev => [...prev.filter(c => c.id !== configId), savedConfig]);
+
+    if (!isDevPreview) {
+      try {
+        await setDoc(doc(db, 'midExamConfigs', configId), savedConfig);
+      } catch (e) {
+        console.warn('Firestore saveMidExamConfig sync:', e);
+      }
+    }
+
+    return savedConfig;
+  };
+
+  const saveMidExamMarks = async (params: {
+    semester: string;
+    subjectId: string;
+    classId: string;
+    part: SubjectPart;
+    entries: Array<{
+      studentId: string;
+      status: MidExamAttendanceStatus;
+      marksObtained: number | null;
+      remarks?: string;
+    }>;
+    configOverride?: MidExamConfig;
+  }): Promise<StudentMidExamMark[]> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to save mid exam marks.');
+    }
+
+    const hasPermission = canUserAccessMidExamPart({
+      user: currentUser,
+      subjectId: params.subjectId,
+      part: params.part,
+      assignments,
+    });
+    if (!hasPermission) {
+      throw new Error(
+        `Access Denied: You are not assigned to the ${params.part === 'practical' ? 'Practical' : 'Theory'} part of this subject.`
+      );
+    }
+
+    const subject = subjects.find(s => s.id === params.subjectId);
+    if (!subject) {
+      throw new Error('Selected subject could not be found.');
+    }
+
+    const configId = buildMidExamConfigId(params.semester, params.subjectId, params.part);
+    const activeConfig =
+      params.configOverride ||
+      midExamConfigs.find(c => c.id === configId) ||
+      getDefaultMidExamConfig({
+        subject,
+        semester: params.semester,
+        classId: params.classId,
+        part: params.part,
+      });
+
+    const cfgCheck = validateMidExamConfigInput(activeConfig);
+    if (!cfgCheck.valid) {
+      throw new Error(cfgCheck.error || 'Active mid exam setup is invalid.');
+    }
+
+    for (const entry of params.entries) {
+      const check = validateMidExamStudentScore({
+        status: entry.status,
+        marksObtained: entry.marksObtained,
+        fullMarks: activeConfig.fullMarks,
+      });
+      if (!check.valid) {
+        throw new Error(check.error || 'Invalid student mid exam score.');
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = currentUser.email || currentUser.name || 'Faculty';
+
+    const savedMarks: StudentMidExamMark[] = params.entries.map(entry => {
+      const resolvedMark =
+        entry.status === 'absent'
+          ? 0
+          : entry.marksObtained !== null &&
+              entry.marksObtained !== undefined &&
+              Number.isFinite(Number(entry.marksObtained))
+            ? Number(entry.marksObtained)
+            : null;
+      const trimmedRemarks = entry.remarks?.trim();
+
+      const docObj: StudentMidExamMark = {
+        id: buildMidExamMarkId(params.semester, params.subjectId, params.part, entry.studentId),
+        semester: params.semester,
+        subjectId: params.subjectId,
+        subjectCode: subject.code,
+        classId: params.classId,
+        part: params.part,
+        studentId: entry.studentId,
+        status: entry.status,
+        marksObtained: resolvedMark,
+        fullMarks: activeConfig.fullMarks,
+        updatedAt: nowIso,
+        updatedBy: actorLabel,
+      };
+      if (trimmedRemarks) {
+        docObj.remarks = trimmedRemarks;
+      }
+      return docObj;
+    });
+
+    const savedIds = new Set(savedMarks.map(m => m.id));
+    setMidExamMarks(prev => [...prev.filter(m => !savedIds.has(m.id)), ...savedMarks]);
+
+    if (!isDevPreview) {
+      try {
+        for (let i = 0; i < savedMarks.length; i += 400) {
+          const chunk = savedMarks.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach(m => {
+            const cleanMark: Record<string, unknown> = { ...m };
+            Object.keys(cleanMark).forEach(k => cleanMark[k] === undefined && delete cleanMark[k]);
+            batch.set(doc(db, 'midExamMarks', m.id), cleanMark);
+          });
+          await batch.commit();
+        }
+      } catch (e) {
+        console.warn('Firestore saveMidExamMarks sync:', e);
+      }
+    }
+
+    return savedMarks;
+  };
+
   const resetToDefaultBTEBData = async () => {
     setSubjects(BTEB_CURRICULUM_2022_SUBJECTS);
     setClasses(BTEB_CLASSES);
@@ -2444,6 +2706,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setFormFillupRecords([]);
     setContinuousAssessmentConfigs([]);
     setContinuousAssessmentMarks([]);
+    setMidExamConfigs([]);
+    setMidExamMarks([]);
     await seedInitialFirestore();
   };
 
@@ -2459,6 +2723,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setFormFillupRecords([]);
     setContinuousAssessmentConfigs([]);
     setContinuousAssessmentMarks([]);
+    setMidExamConfigs([]);
+    setMidExamMarks([]);
     setUsers(prev => prev.filter(u => !DEMO_USER_IDS.has(u.id)));
 
     try {
@@ -2474,6 +2740,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         'formFillupRecords',
         'continuousAssessmentConfigs',
         'continuousAssessmentMarks',
+        'midExamConfigs',
+        'midExamMarks',
       ];
       for (const col of collectionsToWipe) {
         const snap = await getDocs(collection(db, col));
@@ -2525,6 +2793,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         formFillupRecords,
         continuousAssessmentConfigs,
         continuousAssessmentMarks,
+        midExamConfigs,
+        midExamMarks,
         isAuthenticated,
         isAdmin,
         isRootUser,
@@ -2566,6 +2836,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         saveFormFillupRecords,
         saveContinuousAssessmentConfig,
         saveContinuousAssessmentMarks,
+        saveMidExamConfig,
+        saveMidExamMarks,
         resetToDefaultBTEBData,
         clearAllDemoData,
       }}

@@ -9,6 +9,7 @@ import {
   ContinuousAssessmentConfig,
   Student,
   Subject,
+  SubjectPart,
 } from '../types/attendance';
 import {
   applyQuickMaxMarksToDrafts,
@@ -47,6 +48,7 @@ import {
   ClipboardCheck,
   Download,
   Eye,
+  FileCheck2,
   FileText,
   Lock,
   RefreshCw,
@@ -62,6 +64,7 @@ import {
 interface ContinuousAssessmentManagerProps {
   initialSubjectId?: string;
   initialAssessmentType?: AssessmentType;
+  onOpenMidExam?: (subjectId?: string, part?: SubjectPart) => void;
 }
 
 type StudentDraftScores = ContinuousStudentDraft;
@@ -133,6 +136,7 @@ function draftToComponentScores(draft: StudentDraftScores): StudentComponentScor
 export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerProps> = ({
   initialSubjectId,
   initialAssessmentType,
+  onOpenMidExam,
 }) => {
   const {
     currentUser,
@@ -145,6 +149,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     records,
     courseworkAssignments,
     studentEvaluations,
+    midExamMarks,
     continuousAssessmentConfigs,
     continuousAssessmentMarks,
     saveContinuousAssessmentConfig,
@@ -642,14 +647,30 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       students: classStudents,
       subjectId: selectedSubject.id,
       assessmentType: selectedAssessmentType,
+      semester: selectedSemester,
       sessions,
       records,
       courseworkAssignments,
       studentEvaluations,
+      midExamMarks,
     });
 
     let attendanceUpdatedCount = 0;
     let assignmentsUpdatedCount = 0;
+    let midExamUpdatedCount = 0;
+
+    classStudents.forEach(stu => {
+      const stuSync = synced[stu.id];
+      if (stuSync?.attendancePct !== null && stuSync?.attendancePct !== undefined) {
+        attendanceUpdatedCount++;
+      }
+      if (stuSync?.assignmentsPct !== null && stuSync?.assignmentsPct !== undefined) {
+        assignmentsUpdatedCount++;
+      }
+      if (stuSync?.midExamScore !== null && stuSync?.midExamScore !== undefined) {
+        midExamUpdatedCount++;
+      }
+    });
 
     setStudentDrafts(prev => {
       const next = { ...prev };
@@ -661,28 +682,32 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
         if (stuSync?.attendancePct !== null && stuSync?.attendancePct !== undefined) {
           updated.attendanceScore = String(stuSync.attendancePct);
           updated.attendanceMax = '100';
-          attendanceUpdatedCount++;
         }
         if (stuSync?.assignmentsPct !== null && stuSync?.assignmentsPct !== undefined) {
           updated.assignmentsScore = String(stuSync.assignmentsPct);
           updated.assignmentsMax = '100';
-          assignmentsUpdatedCount++;
+        }
+        if (stuSync?.midExamScore !== null && stuSync?.midExamScore !== undefined) {
+          updated.midExamScore = String(stuSync.midExamScore);
+          updated.midExamMax = String(
+            stuSync.midExamMax || effectiveConfig.components.midExam.maxMarks || 30
+          );
         }
         next[stu.id] = updated;
       });
       return next;
     });
 
-    if (attendanceUpdatedCount > 0 || assignmentsUpdatedCount > 0) {
+    if (attendanceUpdatedCount > 0 || assignmentsUpdatedCount > 0 || midExamUpdatedCount > 0) {
       setHasUnsavedMarks(true);
       setStatusMessage({
         type: 'success',
-        text: `Synced ${attendanceUpdatedCount} attendance percentage(s) and ${assignmentsUpdatedCount} graded assignment score(s) for ${selectedSubject.code} (${selectedAssessmentType}). Review and click Save Marks to store.`,
+        text: `Synced ${attendanceUpdatedCount} attendance percentage(s), ${assignmentsUpdatedCount} graded assignment score(s), and ${midExamUpdatedCount} mid exam score(s) for ${selectedSubject.code} (${selectedAssessmentType}). Review and click Save Marks to store.`,
       });
     } else {
       setStatusMessage({
         type: 'error',
-        text: `No recorded ${selectedAssessmentType === 'TC' ? 'Theory' : 'Practical'} attendance sessions or graded assignments found yet for ${selectedSubject.code}. You can enter scores directly below.`,
+        text: `No recorded ${selectedAssessmentType === 'TC' ? 'Theory' : 'Practical'} attendance sessions, graded assignments, or mid exam marks found yet for ${selectedSubject.code}. You can enter scores directly below.`,
       });
     }
   };
@@ -976,15 +1001,31 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
 
           {selectedSubject && effectiveConfig && (
             <>
+              {onOpenMidExam && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenMidExam(
+                      selectedSubject.id,
+                      selectedAssessmentType === 'PC' ? 'practical' : 'theory'
+                    )
+                  }
+                  className="h-10 sm:h-9 px-3 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  title="Open Mid Exam Marks Entry for this subject"
+                >
+                  <FileCheck2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Input Mid Exam</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSyncAttendanceAndAssignments}
                 disabled={classStudents.length === 0 || !isAssessmentEditable}
                 className="h-10 sm:h-9 px-3 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                title="Auto-fill Attendance % and Assignment % from recorded sessions and graded coursework"
+                title="Auto-fill Attendance %, Assignment %, and Mid Exam marks from recorded sessions, graded coursework, and Mid Exam desk"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>Sync Attendance &amp; Tasks</span>
+                <span>Sync Att, Tasks &amp; Mid</span>
               </button>
               <button
                 type="button"

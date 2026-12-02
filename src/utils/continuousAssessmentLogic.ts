@@ -10,6 +10,7 @@ import {
   Student,
   StudentAssignmentEvaluation,
   StudentContinuousAssessmentMark,
+  StudentMidExamMark,
   Subject,
   SubjectAssessmentCategory,
   SubjectAssignment,
@@ -528,11 +529,14 @@ export interface SyncedComponentPreview {
   attendanceSessionsCount: number;
   assignmentsPct: number | null;
   gradedAssignmentsCount: number;
+  midExamScore: number | null;
+  midExamMax: number | null;
 }
 
 /**
- * Pulls live Attendance % (from recorded roll-call sessions for the matching subject & part)
- * and Assignment % (from graded coursework evaluations for the matching subject & part).
+ * Pulls live Attendance % (from recorded roll-call sessions for the matching subject & part),
+ * Assignment % (from graded coursework evaluations for the matching subject & part),
+ * and saved Mid Exam marks (for the matching subject & part).
  */
 export function computeSyncedComponentScores(params: {
   students: Student[];
@@ -542,6 +546,8 @@ export function computeSyncedComponentScores(params: {
   records: AttendanceRecord[];
   courseworkAssignments: CourseworkAssignment[];
   studentEvaluations: StudentAssignmentEvaluation[];
+  midExamMarks?: StudentMidExamMark[];
+  semester?: string;
 }): Record<string, SyncedComponentPreview> {
   const {
     students,
@@ -551,6 +557,8 @@ export function computeSyncedComponentScores(params: {
     records,
     courseworkAssignments,
     studentEvaluations,
+    midExamMarks = [],
+    semester,
   } = params;
 
   const targetPart: SubjectPart = assessmentType === 'TC' ? 'theory' : 'practical';
@@ -561,6 +569,17 @@ export function computeSyncedComponentScores(params: {
     cw => cw.subjectId === subjectId && (cw.part || 'theory') === targetPart
   );
   const courseworkById = new Map(matchingCoursework.map(cw => [cw.id, cw]));
+
+  const midMarkByStudentId = new Map<string, StudentMidExamMark>();
+  midExamMarks.forEach(m => {
+    if (
+      m.subjectId === subjectId &&
+      (m.part || 'theory') === targetPart &&
+      (!semester || m.semester === semester)
+    ) {
+      midMarkByStudentId.set(m.studentId, m);
+    }
+  });
 
   const result: Record<string, SyncedComponentPreview> = {};
 
@@ -599,12 +618,32 @@ export function computeSyncedComponentScores(params: {
       }
     }
 
+    // 3. Mid Exam score & scale
+    let midExamScore: number | null = null;
+    let midExamMax: number | null = null;
+    const midMark = midMarkByStudentId.get(student.id);
+    if (midMark) {
+      const resolvedFull = Number(midMark.fullMarks) > 0 ? Number(midMark.fullMarks) : 30;
+      if (midMark.status === 'absent') {
+        midExamScore = 0;
+        midExamMax = resolvedFull;
+      } else if (
+        typeof midMark.marksObtained === 'number' &&
+        Number.isFinite(midMark.marksObtained)
+      ) {
+        midExamScore = round2(Math.max(0, Math.min(resolvedFull, midMark.marksObtained)));
+        midExamMax = resolvedFull;
+      }
+    }
+
     result[student.id] = {
       studentId: student.id,
       attendancePct,
       attendanceSessionsCount: matchingSessions.length,
       assignmentsPct,
       gradedAssignmentsCount: gradedCount,
+      midExamScore,
+      midExamMax,
     };
   });
 
