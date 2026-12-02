@@ -148,8 +148,8 @@ test('calculateMidExamSummaryStats computes attendance, pass rate, average, and 
   ];
 
   const drafts: Record<string, MidExamDraftEntry> = {
-    s1: { status: 'present', marksInput: '27', remarks: '' }, // 90% -> A, Pass
-    s2: { status: 'present', marksInput: '21', remarks: '' }, // 70% -> B, Pass
+    s1: { status: 'present', marksInput: '27', remarks: '' }, // 90% -> A+, Pass
+    s2: { status: 'present', marksInput: '21', remarks: '' }, // 70% -> A-, Pass
     s3: { status: 'absent', marksInput: '0', remarks: '' }, // 0% -> F, Fail
     s4: { status: 'present', marksInput: '', remarks: '' }, // Pending
   };
@@ -172,8 +172,12 @@ test('calculateMidExamSummaryStats computes attendance, pass rate, average, and 
   assert.equal(stats.highestMarks, 27);
   assert.equal(stats.lowestMarks, 0);
   assert.equal(stats.passRate, 66.67);
-  assert.equal(stats.gradeDistribution.find(g => g.grade === 'A')?.count, 1);
-  assert.equal(stats.gradeDistribution.find(g => g.grade === 'B')?.count, 1);
+  assert.deepEqual(
+    stats.gradeDistribution.map(g => g.grade),
+    ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'D', 'F']
+  );
+  assert.equal(stats.gradeDistribution.find(g => g.grade === 'A+')?.count, 1);
+  assert.equal(stats.gradeDistribution.find(g => g.grade === 'A-')?.count, 1);
   assert.equal(stats.gradeDistribution.find(g => g.grade === 'F')?.count, 1);
 });
 

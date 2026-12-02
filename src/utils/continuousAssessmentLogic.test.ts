@@ -478,11 +478,19 @@ test('applyQuickMaxMarksToDrafts sets full max marks and updates max scales clea
   assert.equal(scaleRes.drafts.s1.midExamScore, '20'); // clamped from 30 -> 20
 });
 
-test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSummaryStats compute submissions, averages, and A-F distribution accurately', () => {
-  assert.equal(resolveLetterGrade(92), 'A');
-  assert.equal(resolveLetterGrade(75), 'B');
-  assert.equal(resolveLetterGrade(64), 'C');
-  assert.equal(resolveLetterGrade(48), 'D');
+test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSummaryStats compute submissions, averages, and 10-band A+ to F distribution accurately', () => {
+  assert.equal(resolveLetterGrade(92), 'A+');
+  assert.equal(resolveLetterGrade(80), 'A+');
+  assert.equal(resolveLetterGrade(79.5), 'A');
+  assert.equal(resolveLetterGrade(75), 'A');
+  assert.equal(resolveLetterGrade(72), 'A-');
+  assert.equal(resolveLetterGrade(68), 'B+');
+  assert.equal(resolveLetterGrade(62), 'B');
+  assert.equal(resolveLetterGrade(56), 'B-');
+  assert.equal(resolveLetterGrade(51), 'C+');
+  assert.equal(resolveLetterGrade(47), 'C');
+  assert.equal(resolveLetterGrade(42), 'D');
+  assert.equal(resolveLetterGrade(39.9), 'F');
   assert.equal(resolveLetterGrade(32), 'F');
 
   const math1 = BTEB_CURRICULUM_2022_SUBJECTS.find(s => s.code === '25911')!;
@@ -500,7 +508,7 @@ test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSum
     { id: 's4', rollNumber: '104', name: 'Farhana', email: 's4@edu', gender: 'Female', classId: 'c1', status: 'active' },
   ];
 
-  // s1 = 90% (A), s2 = 75% (B), s3 = 60% (C), s4 = 0 untouched/pending
+  // s1 = 90% (A+), s2 = 75% (A), s3 = 60% (B), s4 = 0 untouched/pending
   const drafts: Record<string, ContinuousStudentDraft> = {
     s1: { attendanceScore: '90', attendanceMax: '100', assignmentsScore: '90', assignmentsMax: '100', midExamScore: '27', midExamMax: '30', projectScore: '90', projectMax: '100' },
     s2: { attendanceScore: '75', attendanceMax: '100', assignmentsScore: '75', assignmentsMax: '100', midExamScore: '22.5', midExamMax: '30', projectScore: '75', projectMax: '100' },
@@ -541,9 +549,14 @@ test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSum
   assert.deepEqual(
     ledgerStats.gradeDistribution.map(g => ({ grade: g.grade, count: g.count })),
     [
+      { grade: 'A+', count: 1 },
       { grade: 'A', count: 1 },
+      { grade: 'A-', count: 0 },
+      { grade: 'B+', count: 0 },
       { grade: 'B', count: 1 },
-      { grade: 'C', count: 1 },
+      { grade: 'B-', count: 0 },
+      { grade: 'C+', count: 0 },
+      { grade: 'C', count: 0 },
       { grade: 'D', count: 0 },
       { grade: 'F', count: 0 },
     ]
@@ -562,7 +575,7 @@ test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSum
     createdAt: '',
   };
   const evals: StudentAssignmentEvaluation[] = [
-    { id: 'e1', courseworkId: 'cw-1', studentId: 's1', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'graded', marksObtained: 18 }, // 90% -> A
+    { id: 'e1', courseworkId: 'cw-1', studentId: 's1', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'graded', marksObtained: 18 }, // 90% -> A+
     { id: 'e2', courseworkId: 'cw-1', studentId: 's2', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'submitted' }, // submitted, ungraded
     { id: 'e3', courseworkId: 'cw-1', studentId: 's3', subjectId: 'bteb-25911', classId: 'c1', part: 'theory', status: 'missing', marksObtained: 0 }, // 0% -> F
   ];
@@ -575,7 +588,7 @@ test('calculateContinuousLedgerSummaryStats and calculateCourseworkAssignmentSum
   assert.equal(cwStats.evaluatedCount, 2); // s1 graded (18) + s3 missing (0)
   assert.equal(cwStats.averageMarks, 9);
   assert.equal(cwStats.averagePercentage, 45);
-  assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'A')?.count, 1);
+  assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'A+')?.count, 1);
   assert.equal(cwStats.gradeDistribution.find(g => g.grade === 'F')?.count, 1);
 });
 

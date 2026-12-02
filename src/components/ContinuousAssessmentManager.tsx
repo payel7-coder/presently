@@ -1684,7 +1684,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                   </p>
                 </div>
 
-                {/* Summary Card 3: Distribution of Grades (A, B, C, D, F) */}
+                {/* Summary Card 3: Distribution of Grades (A+ to F) */}
                 <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 flex flex-col justify-between gap-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
@@ -1698,12 +1698,17 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
 
                   <div
                     data-testid="summary-grade-distribution"
-                    className="space-y-1.5"
+                    className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-x-4 gap-y-1.5"
                   >
                     {assignmentSummaryStats.gradeDistribution.map(item => {
                       const barFillMap: Record<GradeBucket, string> = {
-                        A: 'fill-emerald-600',
-                        B: 'fill-sky-600',
+                        'A+': 'fill-emerald-600',
+                        A: 'fill-emerald-500',
+                        'A-': 'fill-teal-500',
+                        'B+': 'fill-sky-600',
+                        B: 'fill-sky-500',
+                        'B-': 'fill-cyan-500',
+                        'C+': 'fill-indigo-500',
                         C: 'fill-amber-500',
                         D: 'fill-orange-500',
                         F: 'fill-rose-600',
@@ -1711,19 +1716,17 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                       return (
                         <div
                           key={item.grade}
-                          className="flex items-center gap-2 text-xs"
+                          title={`${item.grade} (${item.rangeLabel}): ${item.count} (${item.percentage}%)`}
+                          className="flex items-center gap-2 text-xs min-w-0"
                         >
-                          <span className="font-mono font-bold text-slate-900 w-3.5 shrink-0">
+                          <span className="font-mono font-bold text-slate-900 w-5 shrink-0">
                             {item.grade}
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-mono w-14 shrink-0">
-                            {item.rangeLabel}
                           </span>
                           <svg
                             viewBox="0 0 100 6"
                             preserveAspectRatio="none"
                             aria-hidden="true"
-                            className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden"
+                            className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden min-w-[24px]"
                           >
                             <rect
                               x="0"
@@ -1733,7 +1736,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                               className={barFillMap[item.grade]}
                             />
                           </svg>
-                          <span className="font-mono text-[11px] text-slate-700 w-14 text-right shrink-0">
+                          <span className="font-mono text-[11px] text-slate-700 whitespace-nowrap min-w-[50px] text-right shrink-0">
                             {item.count} ({item.percentage}%)
                           </span>
                         </div>

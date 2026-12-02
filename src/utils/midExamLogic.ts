@@ -10,9 +10,9 @@ import {
   User,
 } from '../types/attendance';
 import {
+  createEmptyGradeCounts,
   GRADE_BANDS,
   GradeDistributionItem,
-  GradeBucket,
   resolveLetterGrade,
   round2,
 } from './continuousAssessmentLogic';
@@ -329,7 +329,7 @@ export function calculateMidExamSummaryStats(params: {
   const { students, drafts, fullMarks, passMarks } = params;
   const totalStudents = students.length;
 
-  const gradeCounts: Record<GradeBucket, number> = { A: 0, B: 0, C: 0, D: 0, F: 0 };
+  const gradeCounts = createEmptyGradeCounts();
 
   let presentCount = 0;
   let absentCount = 0;

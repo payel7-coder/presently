@@ -1056,7 +1056,7 @@ export const MidExamMarksManager: React.FC<MidExamMarksManagerProps> = ({
                 </div>
               </div>
 
-              {/* Card 3: Grade Distribution (A-F) */}
+              {/* Card 3: Grade Distribution (A+ to F) */}
               <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5">
                 <div className="flex items-center justify-between gap-2 mb-2.5">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -1064,36 +1064,53 @@ export const MidExamMarksManager: React.FC<MidExamMarksManagerProps> = ({
                   </span>
                   <BarChart3 className="w-4 h-4 text-slate-400 shrink-0" />
                 </div>
-                <div className="space-y-1.5">
+                <div
+                  data-testid="mid-exam-grade-distribution"
+                  className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-x-4 gap-y-1.5"
+                >
                   {summaryStats.gradeDistribution.map(item => {
                     const barFillWidth = Math.round((item.count / maxBucketCount) * 100);
-                    const barColor =
-                      item.grade === 'A'
-                        ? '#059669'
-                        : item.grade === 'B'
-                          ? '#0284c7'
-                          : item.grade === 'C'
-                            ? '#6366f1'
-                            : item.grade === 'D'
-                              ? '#d97706'
-                              : '#e11d48';
+                    const barColorMap: Record<string, string> = {
+                      'A+': '#059669',
+                      A: '#10b981',
+                      'A-': '#14b8a6',
+                      'B+': '#0284c7',
+                      B: '#0ea5e9',
+                      'B-': '#06b6d4',
+                      'C+': '#6366f1',
+                      C: '#f59e0b',
+                      D: '#f97316',
+                      F: '#e11d48',
+                    };
+                    const barColor = barColorMap[item.grade] || '#64748b';
                     return (
-                      <div key={item.grade} className="grid grid-cols-[20px_1fr_auto] items-center gap-2.5 text-[11px]">
-                        <span className="font-mono font-bold text-slate-800">{item.grade}</span>
-                        <svg className="w-full h-2" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
-                          <rect x="0" y="0" width="100" height="8" rx="4" fill="#f1f5f9" />
+                      <div
+                        key={item.grade}
+                        title={`${item.grade} (${item.rangeLabel}): ${item.count} (${item.percentage}%)`}
+                        className="flex items-center gap-2 text-[11px] min-w-0"
+                      >
+                        <span className="font-mono font-bold text-slate-800 w-5 shrink-0">
+                          {item.grade}
+                        </span>
+                        <svg
+                          className="flex-1 h-1.5 min-w-[24px]"
+                          viewBox="0 0 100 6"
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                        >
+                          <rect x="0" y="0" width="100" height="6" rx="3" fill="#f1f5f9" />
                           {barFillWidth > 0 && (
                             <rect
                               x="0"
                               y="0"
                               width={barFillWidth}
-                              height="8"
-                              rx="4"
+                              height="6"
+                              rx="3"
                               fill={barColor}
                             />
                           )}
                         </svg>
-                        <span className="text-right font-mono text-slate-600 whitespace-nowrap min-w-[58px]">
+                        <span className="text-right font-mono text-slate-600 whitespace-nowrap min-w-[50px] shrink-0">
                           {item.count} ({item.percentage}%)
                         </span>
                       </div>
