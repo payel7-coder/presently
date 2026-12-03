@@ -36,6 +36,7 @@ import { Subject, ClassGroup, SubjectPart } from '../types/attendance';
 interface TeacherDashboardProps {
   onStartAttendance: (subjectId: string, part?: SubjectPart, date?: string) => void;
   onViewReports: (subjectId: string, part?: SubjectPart) => void;
+  onOpenPerformance?: (subjectId?: string, part?: SubjectPart) => void;
   onOpenAssignments?: (subjectId?: string, part?: SubjectPart) => void;
   onOpenClassTests?: (subjectId?: string, part?: SubjectPart) => void;
   onOpenMidExam?: (subjectId?: string, part?: SubjectPart) => void;
@@ -47,6 +48,7 @@ interface TeacherDashboardProps {
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onStartAttendance,
   onViewReports,
+  onOpenPerformance,
   onOpenAssignments,
   onOpenClassTests,
   onOpenMidExam,
@@ -146,6 +148,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </div>
 
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full md:w-auto shrink-0">
+          {onOpenPerformance && (
+            <button
+              type="button"
+              onClick={() => onOpenPerformance()}
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Performance</span>
+            </button>
+          )}
           {onOpenUserProfile && (
             <button
               type="button"

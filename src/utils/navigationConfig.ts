@@ -6,6 +6,7 @@ export type NavIconKey =
   | 'file-check'
   | 'award'
   | 'receipt'
+  | 'trending-up'
   | 'bar-chart-3'
   | 'users'
   | 'school';
@@ -67,6 +68,13 @@ export const TEACHER_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Fill-up',
     description: 'Semester exam eligibility & fee ledger',
     icon: 'receipt',
+  },
+  {
+    id: 'performance',
+    label: 'Performance',
+    shortLabel: 'Perf.',
+    description: 'Unified student academic & attendance performance dashboard',
+    icon: 'trending-up',
   },
   {
     id: 'reports',
@@ -133,6 +141,13 @@ export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Fill-up',
     description: 'Exam fees, invoices & BTEB sheets',
     icon: 'receipt',
+  },
+  {
+    id: 'performance',
+    label: 'Performance',
+    shortLabel: 'Perf.',
+    description: 'Unified student academic & attendance performance dashboard',
+    icon: 'trending-up',
   },
   {
     id: 'reports',

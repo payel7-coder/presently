@@ -10,7 +10,7 @@ test('getNavItemsForRole returns full teacher navigation items in order', () => 
   const items = getNavItemsForRole('teacher');
   assert.deepEqual(
     items.map(i => i.id),
-    ['my-subjects', 'take-attendance', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'reports', 'roster']
+    ['my-subjects', 'take-attendance', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'performance', 'reports', 'roster']
   );
   for (const item of items) {
     assert.ok(item.label.length > 0);
@@ -23,7 +23,7 @@ test('getNavItemsForRole returns full admin navigation items in order', () => {
   const items = getNavItemsForRole('admin');
   assert.deepEqual(
     items.map(i => i.id),
-    ['admin-assignments', 'admin-classes', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'reports']
+    ['admin-assignments', 'admin-classes', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'performance', 'reports']
   );
   for (const item of items) {
     assert.ok(item.label.length > 0);
@@ -37,11 +37,13 @@ test('getActiveNavLabel resolves short labels for nav tabs and secondary profile
   assert.equal(getActiveNavLabel('admin', 'class-tests'), 'CTs');
   assert.equal(getActiveNavLabel('admin', 'mid-exam'), 'Mid Exam');
   assert.equal(getActiveNavLabel('admin', 'continuous-assessment'), 'Marks');
+  assert.equal(getActiveNavLabel('admin', 'performance'), 'Perf.');
   assert.equal(getActiveNavLabel('admin', 'reports'), 'Reports');
   assert.equal(getActiveNavLabel('teacher', 'take-attendance'), 'Roll Call');
   assert.equal(getActiveNavLabel('teacher', 'class-tests'), 'CTs');
   assert.equal(getActiveNavLabel('teacher', 'mid-exam'), 'Mid Exam');
   assert.equal(getActiveNavLabel('teacher', 'continuous-assessment'), 'Marks');
+  assert.equal(getActiveNavLabel('teacher', 'performance'), 'Perf.');
   assert.equal(getActiveNavLabel('teacher', 'user-profile'), 'Profile');
   assert.equal(getActiveNavLabel('admin', 'student-profile'), 'Student');
   assert.equal(getActiveNavLabel('admin', 'unknown-tab'), '');

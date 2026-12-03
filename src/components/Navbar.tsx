@@ -28,6 +28,7 @@ import {
   ChevronRight,
   Award,
   FileCheck2,
+  TrendingUp,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -49,6 +50,7 @@ const NAV_ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string 
   'file-check': FileCheck2,
   award: Award,
   receipt: Receipt,
+  'trending-up': TrendingUp,
   'bar-chart-3': BarChart3,
   users: Users,
   school: School,

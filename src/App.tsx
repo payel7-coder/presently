@@ -17,6 +17,7 @@ import { FormFillupManager } from './components/FormFillupManager';
 import { StudentProfileView } from './components/StudentProfileView';
 import { UserProfileView } from './components/UserProfileView';
 import { ResetPasswordView } from './components/ResetPasswordView';
+import { StudentPerformanceDashboard } from './components/StudentPerformanceDashboard';
 import { extractResetRouteFromLocation } from './utils/passwordResetLogic';
 import { AssessmentType, SubjectPart } from './types/attendance';
 
@@ -146,6 +147,12 @@ function AttendanceApp() {
     setActiveTab('continuous-assessment');
   };
 
+  const handleOpenPerformance = (subjectId?: string, part?: SubjectPart) => {
+    setActiveSubjectId(subjectId);
+    setActiveSubjectPart(part);
+    setActiveTab('performance');
+  };
+
   const handleOpenFormFillup = (classId?: string) => {
     setActiveFormFillupClassId(classId);
     setActiveTab('form-fillup');
@@ -180,6 +187,7 @@ function AttendanceApp() {
               <TeacherDashboard
                 onStartAttendance={handleStartAttendance}
                 onViewReports={handleViewReports}
+                onOpenPerformance={handleOpenPerformance}
                 onOpenAssignments={handleOpenAssignments}
                 onOpenClassTests={handleOpenClassTests}
                 onOpenMidExam={handleOpenMidExam}
@@ -227,6 +235,17 @@ function AttendanceApp() {
             )}
             {activeTab === 'form-fillup' && (
               <FormFillupManager initialClassId={activeFormFillupClassId} />
+            )}
+            {activeTab === 'performance' && (
+              <StudentPerformanceDashboard
+                initialSubjectId={activeSubjectId}
+                initialPart={activeSubjectPart}
+                onStartAttendance={handleStartAttendance}
+                onOpenClassTests={handleOpenClassTests}
+                onOpenMidExam={handleOpenMidExam}
+                onOpenContinuousAssessment={handleOpenContinuousAssessment}
+                onViewStudentProfile={handleOpenStudentProfile}
+              />
             )}
             {activeTab === 'reports' && (
               <ReportsAndTrends
@@ -304,6 +323,16 @@ function AttendanceApp() {
             )}
             {activeTab === 'form-fillup' && (
               <FormFillupManager initialClassId={activeFormFillupClassId} />
+            )}
+            {activeTab === 'performance' && (
+              <StudentPerformanceDashboard
+                initialSubjectId={activeSubjectId}
+                initialPart={activeSubjectPart}
+                onOpenClassTests={handleOpenClassTests}
+                onOpenMidExam={handleOpenMidExam}
+                onOpenContinuousAssessment={handleOpenContinuousAssessment}
+                onViewStudentProfile={handleOpenStudentProfile}
+              />
             )}
             {activeTab === 'reports' && (
               <ReportsAndTrends
