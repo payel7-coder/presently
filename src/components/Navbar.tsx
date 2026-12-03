@@ -19,6 +19,7 @@ import {
   LogIn,
   LogOut,
   ChevronDown,
+  ClipboardCheck,
   ClipboardList,
   Receipt,
   UserCog,
@@ -44,6 +45,7 @@ const NAV_ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string 
   'book-open': BookOpen,
   'user-check': UserCheck,
   'clipboard-list': ClipboardList,
+  'clipboard-check': ClipboardCheck,
   'file-check': FileCheck2,
   award: Award,
   receipt: Receipt,
@@ -132,7 +134,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <>
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 no-print">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-14 lg:h-16 gap-2 sm:gap-3">
             {/* Left Zone: Brand Lockup */}
             <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial lg:shrink-0">
@@ -175,7 +177,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Center Zone: Desktop Primary Navigation */}
             <nav
               aria-label="Primary Navigation"
-              className="hidden lg:flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+              className="hidden lg:flex items-center gap-0.5 2xl:gap-1 min-w-0 overflow-x-auto no-scrollbar"
             >
               {navItems.map(item => {
                 const Icon = NAV_ICON_MAP[item.icon];
@@ -189,7 +191,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     onClick={() => setActiveTab(item.id)}
                     aria-current={isActive ? 'page' : undefined}
                     title={item.description}
-                    className={`flex items-center gap-1.5 px-2 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    className={`flex items-center gap-1 2xl:gap-1.5 px-2 2xl:px-2.5 h-9 rounded-lg text-[11.5px] 2xl:text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       isActive
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -200,8 +202,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                         isActive ? 'text-emerald-400' : 'text-slate-400'
                       }`}
                     />
-                    <span className="xl:hidden">{item.shortLabel}</span>
-                    <span className="hidden xl:inline">{item.label}</span>
+                    <span className="2xl:hidden">{item.shortLabel}</span>
+                    <span className="hidden 2xl:inline">{item.label}</span>
                     {showPendingCount && (
                       <span
                         className={`px-1.5 py-0.2 rounded text-[10px] font-bold tabular-nums ${

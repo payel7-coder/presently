@@ -12,6 +12,7 @@ import {
   calculateContinuousAssessmentScore,
   COMPONENT_KEYS,
   COMPONENT_METADATA,
+  getComponentConfig,
   StudentComponentScoresInput,
 } from './continuousAssessmentLogic';
 import { drawInstitutionalPdfHeader } from './pdfHeader';
@@ -43,7 +44,7 @@ export function generateContinuousAssessmentPDF(
     a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true })
   );
 
-  const enabledKeys = COMPONENT_KEYS.filter(k => config.components[k].enabled);
+  const enabledKeys = COMPONENT_KEYS.filter(k => getComponentConfig(config.components, k).enabled);
   const assessmentTitle =
     assessmentType === 'TC'
       ? 'Theory Continuous (T.C)'
@@ -83,7 +84,7 @@ export function generateContinuousAssessmentPDF(
   doc.text('Weight Distribution:', 14, metaY + 13);
   doc.setFont('helvetica', 'normal');
   const weightsSummary = enabledKeys
-    .map(k => `${COMPONENT_METADATA[k].label}: ${config.components[k].weight}%`)
+    .map(k => `${COMPONENT_METADATA[k].label}: ${getComponentConfig(config.components, k).weight}%`)
     .join('  |  ');
   doc.text(weightsSummary, 44, metaY + 13);
 
@@ -109,7 +110,7 @@ export function generateContinuousAssessmentPDF(
     'Roll No',
     'Student Name',
     ...enabledKeys.map(
-      k => `${COMPONENT_METADATA[k].shortLabel} (${config.components[k].weight}%)`
+      k => `${COMPONENT_METADATA[k].shortLabel} (${getComponentConfig(config.components, k).weight}%)`
     ),
     'Weighted %',
     `${assessmentType} Marks (/${config.maxContinuousMarks})`,

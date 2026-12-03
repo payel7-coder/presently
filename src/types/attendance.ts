@@ -245,7 +245,12 @@ export interface FormFillupStudentRecord {
 
 export type AssessmentType = 'TC' | 'PC';
 
-export type AssessmentComponentKey = 'attendance' | 'assignments' | 'midExam' | 'project';
+export type AssessmentComponentKey =
+  | 'attendance'
+  | 'assignments'
+  | 'classTest'
+  | 'midExam'
+  | 'project';
 
 export type SubjectAssessmentCategory = 'theory_only' | 'practical_only' | 'combined';
 
@@ -255,6 +260,14 @@ export interface AssessmentComponentConfig {
   maxMarks: number; // Scale teacher enters score out of (e.g. 100 for %, 20, 30, etc.)
 }
 
+export interface ContinuousAssessmentComponentsMap {
+  attendance: AssessmentComponentConfig;
+  assignments: AssessmentComponentConfig;
+  classTest?: AssessmentComponentConfig;
+  midExam: AssessmentComponentConfig;
+  project: AssessmentComponentConfig;
+}
+
 export interface ContinuousAssessmentConfig {
   id: string;
   semester: string;
@@ -262,7 +275,7 @@ export interface ContinuousAssessmentConfig {
   subjectCode: string;
   assessmentType: AssessmentType;
   maxContinuousMarks: number; // Applicable BTEB T.C or P.C max marks
-  components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+  components: ContinuousAssessmentComponentsMap;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -279,6 +292,8 @@ export interface StudentContinuousAssessmentMark {
   attendanceMax: number;
   assignmentsScore: number;
   assignmentsMax: number;
+  classTestScore?: number;
+  classTestMax?: number;
   midExamScore: number;
   midExamMax: number;
   projectScore: number;
@@ -288,7 +303,7 @@ export interface StudentContinuousAssessmentMark {
   maxContinuousMarks: number;
   configSnapshot?: {
     maxContinuousMarks: number;
-    components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+    components: ContinuousAssessmentComponentsMap;
   };
   updatedAt: string;
   updatedBy?: string;
@@ -320,6 +335,41 @@ export interface StudentMidExamMark {
   part: SubjectPart;
   studentId: string;
   status: MidExamAttendanceStatus;
+  marksObtained: number | null;
+  fullMarks: number;
+  remarks?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type ClassTestAttendanceStatus = 'present' | 'absent' | 'excused';
+
+export interface ClassTest {
+  id: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  classId: string;
+  part: SubjectPart;
+  title: string; // e.g. "Class Test 1"
+  testDate: string; // YYYY-MM-DD
+  fullMarks: number; // e.g. 20
+  passMarks: number; // Default 40% of fullMarks
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface StudentClassTestMark {
+  id: string;
+  classTestId: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  classId: string;
+  part: SubjectPart;
+  studentId: string;
+  status: ClassTestAttendanceStatus;
   marksObtained: number | null;
   fullMarks: number;
   remarks?: string;

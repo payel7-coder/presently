@@ -5,10 +5,13 @@ import {
   AttendanceRecord,
   AttendanceSession,
   ClassGroup,
+  ClassTest,
+  ContinuousAssessmentComponentsMap,
   ContinuousAssessmentConfig,
   CourseworkAssignment,
   Student,
   StudentAssignmentEvaluation,
+  StudentClassTestMark,
   StudentContinuousAssessmentMark,
   StudentMidExamMark,
   Subject,
@@ -18,6 +21,24 @@ import {
   User,
 } from '../types/attendance';
 import { calculateStudentAttendanceStats } from './attendanceLogic';
+import { summarizeStudentClassTestMarks } from './classTestLogic';
+import {
+  createEmptyGradeCounts,
+  GRADE_BANDS,
+  GradeBucket,
+  GradeDistributionItem,
+  resolveLetterGrade,
+  round2,
+} from './gradingUtils';
+
+export {
+  createEmptyGradeCounts,
+  GRADE_BANDS,
+  resolveLetterGrade,
+  round2,
+  type GradeBucket,
+  type GradeDistributionItem,
+};
 
 export interface BtebMarkDistribution {
   tpc: string; // Official Theory-Practical-Credit notation, e.g. "2-3-3"
@@ -122,11 +143,17 @@ export const COMPONENT_METADATA: Record<
     optional: false,
     description: 'Marks obtained from submitted assignments / lab tasks',
   },
+  classTest: {
+    label: 'Class Tests (Sum)',
+    shortLabel: 'CTs Sum',
+    optional: true,
+    description: 'Automatic sum of all conducted Class Test marks',
+  },
   midExam: {
     label: 'Mid Examination',
     shortLabel: 'Mid Exam',
     optional: false,
-    description: 'Marks obtained in midterm / class test evaluation',
+    description: 'Marks obtained in midterm exam evaluation',
   },
   project: {
     label: 'Project',
@@ -139,13 +166,32 @@ export const COMPONENT_METADATA: Record<
 export const COMPONENT_KEYS: AssessmentComponentKey[] = [
   'attendance',
   'assignments',
+  'classTest',
   'midExam',
   'project',
 ];
 
-export function round2(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+export const DEFAULT_DISABLED_CLASS_TEST_COMPONENT: AssessmentComponentConfig = {
+  enabled: false,
+  weight: 0,
+  maxMarks: 20,
+};
+
+export function getComponentConfig(
+  components: ContinuousAssessmentComponentsMap | undefined | null,
+  key: AssessmentComponentKey
+): AssessmentComponentConfig {
+  if (!components) {
+    return key === 'classTest'
+      ? { ...DEFAULT_DISABLED_CLASS_TEST_COMPONENT }
+      : { enabled: true, weight: 0, maxMarks: 100 };
+  }
+  const found = components[key];
+  if (found) return found;
+  if (key === 'classTest') {
+    return { ...DEFAULT_DISABLED_CLASS_TEST_COMPONENT };
+  }
+  return { enabled: false, weight: 0, maxMarks: 100 };
 }
 
 /**
@@ -251,31 +297,56 @@ export function buildContinuousMarkId(
 /**
  * Generates default subject-wise & semester-wise Continuous Assessment config.
  * Configures T.C and P.C independently using official BTEB max marks.
+ * Preserves the classic 4-component 100% split unless `classTestDefault.enabled` is true
+ * (e.g. when Class Tests are already recorded or explicitly enabled).
  */
 export function getDefaultContinuousAssessmentConfig(params: {
   subject: Subject;
   semester: string;
   assessmentType: AssessmentType;
+  classTestDefault?: { enabled?: boolean; maxMarks?: number };
 }): ContinuousAssessmentConfig {
-  const { subject, semester, assessmentType } = params;
+  const { subject, semester, assessmentType, classTestDefault } = params;
   const dist = getBtebContinuousMarkDistribution(subject);
 
   const rawMax =
     assessmentType === 'TC' ? dist.theoryContinuousMax : dist.practicalContinuousMax;
   const maxContinuousMarks = rawMax > 0 ? rawMax : assessmentType === 'TC' ? 40 : 25;
+  const ctEnabled = Boolean(classTestDefault?.enabled);
+  const ctMax =
+    classTestDefault?.maxMarks && classTestDefault.maxMarks > 0
+      ? round2(classTestDefault.maxMarks)
+      : 20;
 
   // T.C and P.C have independent default component splits totaling 100%
-  const components: Record<AssessmentComponentKey, AssessmentComponentConfig> =
-    assessmentType === 'TC'
+  const components: ContinuousAssessmentComponentsMap = ctEnabled
+    ? assessmentType === 'TC'
+      ? {
+          attendance: { enabled: true, weight: 10, maxMarks: 100 },
+          assignments: { enabled: true, weight: 15, maxMarks: 100 },
+          classTest: { enabled: true, weight: 15, maxMarks: ctMax },
+          midExam: { enabled: true, weight: 30, maxMarks: 30 },
+          project: { enabled: true, weight: 30, maxMarks: 100 },
+        }
+      : {
+          attendance: { enabled: true, weight: 10, maxMarks: 100 },
+          assignments: { enabled: true, weight: 15, maxMarks: 100 },
+          classTest: { enabled: true, weight: 15, maxMarks: ctMax },
+          midExam: { enabled: true, weight: 20, maxMarks: 30 },
+          project: { enabled: true, weight: 40, maxMarks: 100 },
+        }
+    : assessmentType === 'TC'
       ? {
           attendance: { enabled: true, weight: 10, maxMarks: 100 },
           assignments: { enabled: true, weight: 20, maxMarks: 100 },
+          classTest: { enabled: false, weight: 0, maxMarks: ctMax },
           midExam: { enabled: true, weight: 30, maxMarks: 30 },
           project: { enabled: true, weight: 40, maxMarks: 100 },
         }
       : {
           attendance: { enabled: true, weight: 10, maxMarks: 100 },
           assignments: { enabled: true, weight: 20, maxMarks: 100 },
+          classTest: { enabled: false, weight: 0, maxMarks: ctMax },
           midExam: { enabled: true, weight: 20, maxMarks: 30 },
           project: { enabled: true, weight: 50, maxMarks: 100 },
         };
@@ -315,7 +386,8 @@ export function validateContinuousAssessmentConfig(
   let enabledCount = 0;
 
   for (const key of COMPONENT_KEYS) {
-    const comp = config.components[key];
+    const rawComp = config.components[key];
+    const comp = rawComp ?? (key === 'classTest' ? DEFAULT_DISABLED_CLASS_TEST_COMPONENT : undefined);
     if (!comp) {
       return {
         valid: false,
@@ -376,6 +448,7 @@ export function validateContinuousAssessmentConfig(
 export interface StudentComponentScoresInput {
   attendance: { obtained: number; max: number };
   assignments: { obtained: number; max: number };
+  classTest?: { obtained: number; max: number };
   midExam: { obtained: number; max: number };
   project: { obtained: number; max: number };
 }
@@ -445,7 +518,7 @@ export function calculateContinuousAssessmentScore(params: {
   let totalPercentageRaw = 0;
 
   for (const key of COMPONENT_KEYS) {
-    const compCfg = config.components[key];
+    const compCfg = getComponentConfig(config.components, key);
     const scoreEntry = scores[key];
     const resolvedMax =
       scoreEntry && Number.isFinite(scoreEntry.max) && scoreEntry.max > 0
@@ -510,11 +583,13 @@ export function isMarkSnapshotOutdated(
     return true;
   }
   for (const key of COMPONENT_KEYS) {
-    const snapComp = mark.configSnapshot.components[key];
-    const activeComp = activeConfig.components[key];
-    if (!snapComp || !activeComp) return true;
+    const snapComp = getComponentConfig(mark.configSnapshot.components, key);
+    const activeComp = getComponentConfig(activeConfig.components, key);
+    if (snapComp.enabled !== activeComp.enabled) {
+      return true;
+    }
     if (
-      snapComp.enabled !== activeComp.enabled ||
+      (snapComp.enabled || activeComp.enabled) &&
       Math.abs(snapComp.weight - activeComp.weight) > 0.01
     ) {
       return true;
@@ -529,6 +604,9 @@ export interface SyncedComponentPreview {
   attendanceSessionsCount: number;
   assignmentsPct: number | null;
   gradedAssignmentsCount: number;
+  classTestScore: number | null;
+  classTestMax: number | null;
+  classTestCount: number;
   midExamScore: number | null;
   midExamMax: number | null;
 }
@@ -536,6 +614,7 @@ export interface SyncedComponentPreview {
 /**
  * Pulls live Attendance % (from recorded roll-call sessions for the matching subject & part),
  * Assignment % (from graded coursework evaluations for the matching subject & part),
+ * summed Class Test marks (sum of all graded CTs for the matching subject, part & semester),
  * and saved Mid Exam marks (for the matching subject & part).
  */
 export function computeSyncedComponentScores(params: {
@@ -546,6 +625,8 @@ export function computeSyncedComponentScores(params: {
   records: AttendanceRecord[];
   courseworkAssignments: CourseworkAssignment[];
   studentEvaluations: StudentAssignmentEvaluation[];
+  classTests?: ClassTest[];
+  classTestMarks?: StudentClassTestMark[];
   midExamMarks?: StudentMidExamMark[];
   semester?: string;
 }): Record<string, SyncedComponentPreview> {
@@ -557,6 +638,8 @@ export function computeSyncedComponentScores(params: {
     records,
     courseworkAssignments,
     studentEvaluations,
+    classTests = [],
+    classTestMarks = [],
     midExamMarks = [],
     semester,
   } = params;
@@ -579,6 +662,15 @@ export function computeSyncedComponentScores(params: {
     ) {
       midMarkByStudentId.set(m.studentId, m);
     }
+  });
+
+  const ctAggregate = summarizeStudentClassTestMarks({
+    classTests,
+    classTestMarks,
+    students,
+    subjectId,
+    part: targetPart,
+    semester,
   });
 
   const result: Record<string, SyncedComponentPreview> = {};
@@ -618,7 +710,19 @@ export function computeSyncedComponentScores(params: {
       }
     }
 
-    // 3. Mid Exam score & scale
+    // 3. Summed Class Tests score & full marks
+    const stuCt = ctAggregate.byStudentId[student.id];
+    const classTestScore =
+      stuCt && stuCt.hasRecordedMarks && stuCt.totalObtained !== null
+        ? stuCt.totalObtained
+        : null;
+    const classTestMax =
+      stuCt && stuCt.hasRecordedMarks && stuCt.totalFullMarks > 0
+        ? stuCt.totalFullMarks
+        : null;
+    const classTestCount = stuCt ? stuCt.activeTestsCount : 0;
+
+    // 4. Mid Exam score & scale
     let midExamScore: number | null = null;
     let midExamMax: number | null = null;
     const midMark = midMarkByStudentId.get(student.id);
@@ -642,6 +746,9 @@ export function computeSyncedComponentScores(params: {
       attendanceSessionsCount: matchingSessions.length,
       assignmentsPct,
       gradedAssignmentsCount: gradedCount,
+      classTestScore,
+      classTestMax,
+      classTestCount,
       midExamScore,
       midExamMax,
     };
@@ -691,7 +798,7 @@ export function exportContinuousAssessmentToCSV(params: {
   getStudentScores: (studentId: string) => StudentComponentScoresInput;
 }): string {
   const { subject, classGroup, assessmentType, config, students, getStudentScores } = params;
-  const enabledKeys = COMPONENT_KEYS.filter(k => config.components[k].enabled);
+  const enabledKeys = COMPONENT_KEYS.filter(k => getComponentConfig(config.components, k).enabled);
 
   const componentHeaders = enabledKeys.flatMap(k => [
     `${COMPONENT_METADATA[k].label} Score`,
@@ -711,7 +818,7 @@ export function exportContinuousAssessmentToCSV(params: {
   const rows: string[] = [
     `# Continuous Assessment Sheet (${assessmentType === 'TC' ? 'Theory Continuous - T.C' : 'Practical Continuous - P.C'})`,
     `# Subject: ${subject.code} - ${subject.name} | Semester: ${classGroup.semester} (${classGroup.name})`,
-    `# Weight Rules: ${enabledKeys.map(k => `${COMPONENT_METADATA[k].label} ${config.components[k].weight}%`).join(' | ')} | Max Marks: ${config.maxContinuousMarks}`,
+    `# Weight Rules: ${enabledKeys.map(k => `${COMPONENT_METADATA[k].label} ${getComponentConfig(config.components, k).weight}%`).join(' | ')} | Max Marks: ${config.maxContinuousMarks}`,
     headers.map(h => `"${h}"`).join(','),
   ];
 
@@ -747,6 +854,8 @@ export interface ContinuousStudentDraft {
   attendanceMax: string;
   assignmentsScore: string;
   assignmentsMax: string;
+  classTestScore?: string;
+  classTestMax?: string;
   midExamScore: string;
   midExamMax: string;
   projectScore: string;
@@ -789,11 +898,11 @@ export function applyQuickMaxMarksToDrafts(params: {
     customMaxScale,
   } = params;
 
-  const enabledKeys = COMPONENT_KEYS.filter(k => config.components[k]?.enabled);
+  const enabledKeys = COMPONENT_KEYS.filter(k => getComponentConfig(config.components, k).enabled);
   const targetKeys: AssessmentComponentKey[] =
     target === 'all'
       ? enabledKeys
-      : config.components[target]?.enabled
+      : getComponentConfig(config.components, target).enabled
         ? [target]
         : [];
 
@@ -828,6 +937,8 @@ export function applyQuickMaxMarksToDrafts(params: {
     attendanceMax: String(config.components.attendance.maxMarks || 100),
     assignmentsScore: '0',
     assignmentsMax: String(config.components.assignments.maxMarks || 100),
+    classTestScore: '0',
+    classTestMax: String(getComponentConfig(config.components, 'classTest').maxMarks || 20),
     midExamScore: '0',
     midExamMax: String(config.components.midExam.maxMarks || 30),
     projectScore: '0',
@@ -838,8 +949,12 @@ export function applyQuickMaxMarksToDrafts(params: {
   let updatedStudentCount = 0;
 
   idsToProcess.forEach(studentId => {
-    const existing = currentDrafts[studentId]
-      ? { ...currentDrafts[studentId] }
+    const existing: ContinuousStudentDraft = currentDrafts[studentId]
+      ? {
+          classTestScore: '0',
+          classTestMax: String(getComponentConfig(config.components, 'classTest').maxMarks || 20),
+          ...currentDrafts[studentId],
+        }
       : buildFallbackDraft();
 
     if (!targetSet.has(studentId)) {
@@ -850,7 +965,7 @@ export function applyQuickMaxMarksToDrafts(params: {
     targetKeys.forEach(key => {
       const scoreField = `${key}Score` as keyof ContinuousStudentDraft;
       const maxField = `${key}Max` as keyof ContinuousStudentDraft;
-      const configDefaultMax = Math.max(1, Number(config.components[key].maxMarks) || 100);
+      const configDefaultMax = Math.max(1, Number(getComponentConfig(config.components, key).maxMarks) || 100);
       const currentMaxNum = Number(existing[maxField]);
       const resolvedCurrentMax =
         Number.isFinite(currentMaxNum) && currentMaxNum > 0 ? currentMaxNum : configDefaultMax;
@@ -885,25 +1000,6 @@ export function applyQuickMaxMarksToDrafts(params: {
   };
 }
 
-export type GradeBucket =
-  | 'A+'
-  | 'A'
-  | 'A-'
-  | 'B+'
-  | 'B'
-  | 'B-'
-  | 'C+'
-  | 'C'
-  | 'D'
-  | 'F';
-
-export interface GradeDistributionItem {
-  grade: GradeBucket;
-  rangeLabel: string;
-  count: number;
-  percentage: number;
-}
-
 export interface ContinuousAssessmentSummaryStats {
   scopeLabel: string;
   totalStudents: number;
@@ -917,52 +1013,6 @@ export interface ContinuousAssessmentSummaryStats {
   highestMarks: number | null;
   lowestMarks: number | null;
   gradeDistribution: GradeDistributionItem[];
-}
-
-export const GRADE_BANDS: ReadonlyArray<{
-  grade: GradeBucket;
-  rangeLabel: string;
-  minPct: number;
-}> = [
-  { grade: 'A+', rangeLabel: '80–100%', minPct: 80 },
-  { grade: 'A', rangeLabel: '75–79%', minPct: 75 },
-  { grade: 'A-', rangeLabel: '70–74%', minPct: 70 },
-  { grade: 'B+', rangeLabel: '65–69%', minPct: 65 },
-  { grade: 'B', rangeLabel: '60–64%', minPct: 60 },
-  { grade: 'B-', rangeLabel: '55–59%', minPct: 55 },
-  { grade: 'C+', rangeLabel: '50–54%', minPct: 50 },
-  { grade: 'C', rangeLabel: '45–49%', minPct: 45 },
-  { grade: 'D', rangeLabel: '40–44%', minPct: 40 },
-  { grade: 'F', rangeLabel: '<40%', minPct: 0 },
-];
-
-export function resolveLetterGrade(percentage: number): GradeBucket {
-  const safePct = Number.isFinite(percentage) ? percentage : 0;
-  if (safePct >= 80) return 'A+';
-  if (safePct >= 75) return 'A';
-  if (safePct >= 70) return 'A-';
-  if (safePct >= 65) return 'B+';
-  if (safePct >= 60) return 'B';
-  if (safePct >= 55) return 'B-';
-  if (safePct >= 50) return 'C+';
-  if (safePct >= 45) return 'C';
-  if (safePct >= 40) return 'D';
-  return 'F';
-}
-
-export function createEmptyGradeCounts(): Record<GradeBucket, number> {
-  return {
-    'A+': 0,
-    A: 0,
-    'A-': 0,
-    'B+': 0,
-    B: 0,
-    'B-': 0,
-    'C+': 0,
-    C: 0,
-    D: 0,
-    F: 0,
-  };
 }
 
 function buildEmptyGradeDistribution(): GradeDistributionItem[] {
@@ -1042,7 +1092,7 @@ export function calculateContinuousLedgerSummaryStats(params: {
   savedStudentIds: Set<string>;
 }): ContinuousAssessmentSummaryStats {
   const { scopeLabel, students, config, drafts, calculations, savedStudentIds } = params;
-  const enabledKeys = COMPONENT_KEYS.filter(k => config.components[k]?.enabled);
+  const enabledKeys = COMPONENT_KEYS.filter(k => getComponentConfig(config.components, k).enabled);
 
   if (students.length === 0) {
     return {

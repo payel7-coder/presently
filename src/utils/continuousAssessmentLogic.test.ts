@@ -675,5 +675,136 @@ test('computeSyncedComponentScores imports saved Mid Exam marks per subject part
   assert.equal(syncedPC.s2.midExamMax, null);
 });
 
+test('computeSyncedComponentScores sums all Class Test marks and integrates cleanly into Continuous Assessment calculation', () => {
+  const math1 = BTEB_CURRICULUM_2022_SUBJECTS.find(s => s.code === '25911')!;
+  const students: Student[] = [
+    { id: 's1', rollNumber: '101', name: 'Nafis', email: 's1@edu', gender: 'Male', classId: 'c1', status: 'active' },
+    { id: 's2', rollNumber: '102', name: 'Sadia', email: 's2@edu', gender: 'Female', classId: 'c1', status: 'active' },
+  ];
+
+  const classTests = [
+    {
+      id: 'ct-1',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'c1',
+      part: 'theory' as const,
+      title: 'Class Test 1',
+      testDate: '2026-11-01',
+      fullMarks: 20,
+      passMarks: 8,
+      createdAt: '2026-11-01T10:00:00Z',
+      updatedAt: '2026-11-01T10:00:00Z',
+    },
+    {
+      id: 'ct-2',
+      semester: '1st',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      classId: 'c1',
+      part: 'theory' as const,
+      title: 'Class Test 2',
+      testDate: '2026-11-10',
+      fullMarks: 20,
+      passMarks: 8,
+      createdAt: '2026-11-10T10:00:00Z',
+      updatedAt: '2026-11-10T10:00:00Z',
+    },
+  ];
+
+  const classTestMarks = [
+    { id: 'm1', classTestId: 'ct-1', semester: '1st', subjectId: 'bteb-25911', subjectCode: '25911', classId: 'c1', part: 'theory' as const, studentId: 's1', status: 'present' as const, marksObtained: 18, fullMarks: 20, updatedAt: '' },
+    { id: 'm2', classTestId: 'ct-2', semester: '1st', subjectId: 'bteb-25911', subjectCode: '25911', classId: 'c1', part: 'theory' as const, studentId: 's1', status: 'present' as const, marksObtained: 14, fullMarks: 20, updatedAt: '' },
+    { id: 'm3', classTestId: 'ct-1', semester: '1st', subjectId: 'bteb-25911', subjectCode: '25911', classId: 'c1', part: 'theory' as const, studentId: 's2', status: 'absent' as const, marksObtained: 0, fullMarks: 20, updatedAt: '' },
+    { id: 'm4', classTestId: 'ct-2', semester: '1st', subjectId: 'bteb-25911', subjectCode: '25911', classId: 'c1', part: 'theory' as const, studentId: 's2', status: 'present' as const, marksObtained: 12, fullMarks: 20, updatedAt: '' },
+  ];
+
+  const synced = computeSyncedComponentScores({
+    students,
+    subjectId: 'bteb-25911',
+    assessmentType: 'TC',
+    semester: '1st',
+    sessions: [],
+    records: [],
+    courseworkAssignments: [],
+    studentEvaluations: [],
+    classTests,
+    classTestMarks,
+  });
+
+  // s1 = 18 + 14 = 32 / 40; s2 = 0 + 12 = 12 / 40
+  assert.equal(synced.s1.classTestScore, 32);
+  assert.equal(synced.s1.classTestMax, 40);
+  assert.equal(synced.s1.classTestCount, 2);
+  assert.equal(synced.s2.classTestScore, 12);
+  assert.equal(synced.s2.classTestMax, 40);
+
+  const configWithCt = getDefaultContinuousAssessmentConfig({
+    subject: math1,
+    semester: '1st',
+    assessmentType: 'TC',
+    classTestDefault: { enabled: true, maxMarks: 40 },
+  });
+  assert.equal(validateContinuousAssessmentConfig(configWithCt).valid, true);
+  assert.equal(configWithCt.components.classTest?.enabled, true);
+  assert.equal(configWithCt.components.classTest?.weight, 15);
+  assert.equal(configWithCt.components.classTest?.maxMarks, 40);
+
+  // Check backwards-compatible old mark vs disabled CT config
+  const oldSnapshotWithoutCt: StudentContinuousAssessmentMark = {
+    id: 'old-m1',
+    semester: '1st',
+    subjectId: math1.id,
+    subjectCode: math1.code,
+    classId: 'c1',
+    studentId: 's1',
+    assessmentType: 'TC',
+    attendanceScore: 90,
+    attendanceMax: 100,
+    assignmentsScore: 80,
+    assignmentsMax: 100,
+    midExamScore: 24,
+    midExamMax: 30,
+    projectScore: 85,
+    projectMax: 100,
+    totalPercentage: 85,
+    finalMarks: 51,
+    maxContinuousMarks: 60,
+    configSnapshot: {
+      maxContinuousMarks: 60,
+      components: {
+        attendance: { enabled: true, weight: 10, maxMarks: 100 },
+        assignments: { enabled: true, weight: 20, maxMarks: 100 },
+        midExam: { enabled: true, weight: 30, maxMarks: 30 },
+        project: { enabled: true, weight: 40, maxMarks: 100 },
+      },
+    },
+    updatedAt: '',
+  };
+  const defaultDisabledCtConfig = getDefaultContinuousAssessmentConfig({
+    subject: math1,
+    semester: '1st',
+    assessmentType: 'TC',
+  });
+  assert.equal(isMarkSnapshotOutdated(oldSnapshotWithoutCt, defaultDisabledCtConfig), false);
+
+  const calc = calculateContinuousAssessmentScore({
+    config: configWithCt,
+    scores: {
+      attendance: { obtained: 100, max: 100 }, // 10%
+      assignments: { obtained: 80, max: 100 }, // 12% (80% * 15%)
+      classTest: { obtained: synced.s1.classTestScore!, max: synced.s1.classTestMax! }, // 32/40 = 80% -> 12%
+      midExam: { obtained: 24, max: 30 }, // 80% -> 24%
+      project: { obtained: 80, max: 100 }, // 80% -> 24%
+    },
+  });
+  assert.equal(calc.breakdown.classTest.normalizedPct, 80);
+  assert.equal(calc.breakdown.classTest.contributionPct, 12);
+  assert.equal(calc.totalPercentage, 82);
+  assert.equal(calc.finalMarks, 49.2); // 82% of 60 = 49.2
+});
+
+
 
 

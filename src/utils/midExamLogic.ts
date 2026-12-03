@@ -15,7 +15,7 @@ import {
   GradeDistributionItem,
   resolveLetterGrade,
   round2,
-} from './continuousAssessmentLogic';
+} from './gradingUtils';
 import { getBtebContinuousMarkDistribution } from './continuousAssessmentLogic';
 
 export const DEFAULT_MID_EXAM_FULL_MARKS = 30;

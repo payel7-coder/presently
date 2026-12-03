@@ -100,6 +100,31 @@ service cloud.firestore {
         && request.resource.data.fullMarks > 0;
     }
 
+    match /classTests/{classTestId} {
+      allow read: if true;
+      allow write: if request.resource.data.semester is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.part in ['theory', 'practical']
+        && request.resource.data.title is string
+        && request.resource.data.testDate is string
+        && request.resource.data.fullMarks is number
+        && request.resource.data.fullMarks > 0
+        && request.resource.data.passMarks is number
+        && request.resource.data.passMarks >= 0;
+    }
+
+    match /classTestMarks/{markId} {
+      allow read: if true;
+      allow write: if request.resource.data.classTestId is string
+        && request.resource.data.semester is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.studentId is string
+        && request.resource.data.part in ['theory', 'practical']
+        && request.resource.data.status in ['present', 'absent', 'excused']
+        && request.resource.data.fullMarks is number
+        && request.resource.data.fullMarks > 0;
+    }
+
     match /{document=**} {
       allow read, write: if true;
     }

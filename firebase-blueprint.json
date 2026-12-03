@@ -249,6 +249,8 @@
         "attendanceMax": { "type": "number", "description": "Attendance component maximum scale" },
         "assignmentsScore": { "type": "number", "description": "Obtained assignment marks" },
         "assignmentsMax": { "type": "number", "description": "Assignment component maximum scale" },
+        "classTestScore": { "type": "number", "description": "Summed Class Test marks across conducted CTs" },
+        "classTestMax": { "type": "number", "description": "Summed Class Test full marks scale" },
         "midExamScore": { "type": "number", "description": "Obtained mid-exam marks" },
         "midExamMax": { "type": "number", "description": "Mid-exam component maximum scale" },
         "projectScore": { "type": "number", "description": "Obtained project marks" },
@@ -300,6 +302,47 @@
         "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
       },
       "required": ["semester", "subjectId", "classId", "part", "studentId", "status", "fullMarks"]
+    },
+    "ClassTest": {
+      "title": "ClassTest",
+      "description": "Subject-wise, part-wise, and semester-wise Class Test assessment definition (CT-1, CT-2, etc.)",
+      "type": "object",
+      "properties": {
+        "semester": { "type": "string", "description": "Semester label (1st-8th)" },
+        "subjectId": { "type": "string", "description": "Subject document ID" },
+        "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
+        "classId": { "type": "string", "description": "Class batch ID" },
+        "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "title": { "type": "string", "description": "Class test title", "maxLength": 160 },
+        "testDate": { "type": "string", "description": "Class test date YYYY-MM-DD" },
+        "fullMarks": { "type": "number", "description": "Maximum marks for the class test" },
+        "passMarks": { "type": "number", "description": "Minimum passing marks (default 40%)" },
+        "createdAt": { "type": "string", "description": "ISO creation timestamp" },
+        "updatedAt": { "type": "string", "description": "ISO update timestamp" },
+        "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
+      },
+      "required": ["semester", "subjectId", "subjectCode", "classId", "part", "title", "testDate", "fullMarks", "passMarks"]
+    },
+    "StudentClassTestMark": {
+      "title": "StudentClassTestMark",
+      "description": "Per-student attendance status and obtained marks for a specific Class Test",
+      "type": "object",
+      "properties": {
+        "classTestId": { "type": "string", "description": "Parent ClassTest document ID" },
+        "semester": { "type": "string", "description": "Semester label (1st-8th)" },
+        "subjectId": { "type": "string", "description": "Subject document ID" },
+        "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
+        "classId": { "type": "string", "description": "Class batch ID" },
+        "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "studentId": { "type": "string", "description": "Student ID" },
+        "status": { "type": "string", "enum": ["present", "absent", "excused"], "description": "Test attendance status" },
+        "marksObtained": { "type": "number", "description": "Obtained class test marks (0 when absent, null when pending)" },
+        "fullMarks": { "type": "number", "description": "Class test full marks snapshot" },
+        "remarks": { "type": "string", "description": "Optional evaluation note", "maxLength": 300 },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
+      },
+      "required": ["classTestId", "semester", "subjectId", "classId", "part", "studentId", "status", "fullMarks"]
     }
   },
   "firestore": {
@@ -366,6 +409,14 @@
     "/midExamMarks/{markId}": {
       "schema": "StudentMidExamMark",
       "description": "Per-student Mid Examination attendance statuses and marks"
+    },
+    "/classTests/{classTestId}": {
+      "schema": "ClassTest",
+      "description": "Class Test definitions per subject, part, and semester"
+    },
+    "/classTestMarks/{markId}": {
+      "schema": "StudentClassTestMark",
+      "description": "Per-student Class Test attendance statuses and marks summed for Continuous Assessment"
     }
   }
 }

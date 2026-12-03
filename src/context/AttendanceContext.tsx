@@ -8,6 +8,9 @@ import {
   AttendanceSession,
   AttendanceStatus,
   ClassGroup,
+  ClassTest,
+  ClassTestAttendanceStatus,
+  ContinuousAssessmentComponentsMap,
   ContinuousAssessmentConfig,
   CourseworkAssignment,
   FormFillupFeeConfig,
@@ -19,6 +22,7 @@ import {
   MidExamConfig,
   Student,
   StudentAssignmentEvaluation,
+  StudentClassTestMark,
   StudentContinuousAssessmentMark,
   StudentMidExamMark,
   Subject,
@@ -82,6 +86,7 @@ import {
   buildContinuousMarkId,
   calculateContinuousAssessmentScore,
   canUserAccessSubjectAssessment,
+  getComponentConfig,
   getDefaultContinuousAssessmentConfig,
   validateComponentScoreInput,
   validateContinuousAssessmentConfig,
@@ -95,6 +100,14 @@ import {
   validateMidExamConfigInput,
   validateMidExamStudentScore,
 } from '../utils/midExamLogic';
+import {
+  buildClassTestId,
+  buildClassTestMarkId,
+  canUserAccessClassTestPart,
+  summarizeStudentClassTestMarks,
+  validateClassTestInput,
+  validateClassTestStudentScore,
+} from '../utils/classTestLogic';
 import { db, auth } from '../firebase/config';
 import {
   collection,
@@ -149,6 +162,8 @@ interface AttendanceContextType {
   continuousAssessmentMarks: StudentContinuousAssessmentMark[];
   midExamConfigs: MidExamConfig[];
   midExamMarks: StudentMidExamMark[];
+  classTests: ClassTest[];
+  classTestMarks: StudentClassTestMark[];
 
   // Permissions & Auth
   isAuthenticated: boolean;
@@ -263,7 +278,7 @@ interface AttendanceContextType {
     subjectCode: string;
     assessmentType: AssessmentType;
     maxContinuousMarks: number;
-    components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+    components: ContinuousAssessmentComponentsMap;
   }) => Promise<ContinuousAssessmentConfig>;
   saveContinuousAssessmentMarks: (params: {
     semester: string;
@@ -276,6 +291,8 @@ interface AttendanceContextType {
       attendanceMax: number;
       assignmentsScore: number;
       assignmentsMax: number;
+      classTestScore?: number;
+      classTestMax?: number;
       midExamScore: number;
       midExamMax: number;
       projectScore: number;
@@ -309,6 +326,30 @@ interface AttendanceContextType {
     }>;
     configOverride?: MidExamConfig;
   }) => Promise<StudentMidExamMark[]>;
+
+  // Class Test Management & Marks Entry actions
+  createOrUpdateClassTest: (input: {
+    id?: string;
+    semester: string;
+    subjectId: string;
+    subjectCode: string;
+    classId: string;
+    part: SubjectPart;
+    title: string;
+    testDate: string;
+    fullMarks: number;
+    passMarks: number;
+  }) => Promise<ClassTest>;
+  deleteClassTest: (classTestId: string) => Promise<void>;
+  saveClassTestMarks: (params: {
+    classTestId: string;
+    entries: Array<{
+      studentId: string;
+      status: ClassTestAttendanceStatus;
+      marksObtained: number | null;
+      remarks?: string;
+    }>;
+  }) => Promise<StudentClassTestMark[]>;
 
   resetToDefaultBTEBData: () => Promise<void>;
   clearAllDemoData: () => Promise<void>;
@@ -392,6 +433,12 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [midExamMarks, setMidExamMarks] = useState<StudentMidExamMark[]>(
     () => devPreviewDataRef.current?.midExamMarks || []
   );
+  const [classTests, setClassTests] = useState<ClassTest[]>(
+    () => devPreviewDataRef.current?.classTests || []
+  );
+  const [classTestMarks, setClassTestMarks] = useState<StudentClassTestMark[]>(
+    () => devPreviewDataRef.current?.classTestMarks || []
+  );
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
 
   // Helper to initialize Firestore with BTEB 2022 classes & subjects only (no demo faculty/students)
@@ -436,6 +483,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let unsubAssessmentMarks: () => void;
     let unsubMidExamConfigs: () => void;
     let unsubMidExamMarks: () => void;
+    let unsubClassTests: () => void;
+    let unsubClassTestMarks: () => void;
 
     try {
       // 1. Classes listener
@@ -593,6 +642,34 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setMidExamMarks(list);
       }, err => console.warn('Mid exam marks listener fallback:', err));
 
+      // 17. Class Tests listener
+      unsubClassTests = onSnapshot(collection(db, 'classTests'), snapshot => {
+        const list: ClassTest[] = [];
+        snapshot.forEach(d => {
+          const data = d.data() as any;
+          list.push({
+            id: d.id,
+            ...data,
+            part: data.part === 'practical' ? 'practical' : 'theory',
+          });
+        });
+        setClassTests(list);
+      }, err => console.warn('Class tests listener fallback:', err));
+
+      // 18. Class Test Marks listener
+      unsubClassTestMarks = onSnapshot(collection(db, 'classTestMarks'), snapshot => {
+        const list: StudentClassTestMark[] = [];
+        snapshot.forEach(d => {
+          const data = d.data() as any;
+          list.push({
+            id: d.id,
+            ...data,
+            part: data.part === 'practical' ? 'practical' : 'theory',
+          });
+        });
+        setClassTestMarks(list);
+      }, err => console.warn('Class test marks listener fallback:', err));
+
     } catch (e) {
       console.error('Error mounting Firestore real-time listeners:', e);
     }
@@ -614,6 +691,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       unsubAssessmentMarks?.();
       unsubMidExamConfigs?.();
       unsubMidExamMarks?.();
+      unsubClassTests?.();
+      unsubClassTestMarks?.();
     };
   }, []);
 
@@ -630,6 +709,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   };
 
   const verifyActiveSession = useCallback(async (): Promise<boolean> => {
+    if (isDevPreview) {
+      return true;
+    }
     const fbUser = auth.currentUser;
     if (!fbUser) {
       setAccessToken(null);
@@ -655,11 +737,11 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       return false;
     }
-  }, []);
+  }, [isDevPreview]);
 
   // Re-verify active Firebase Auth session on window focus so password resets revoke active tabs cleanly
   useEffect(() => {
-    if (!accessToken || !currentUser) return;
+    if (isDevPreview || !accessToken || !currentUser) return;
     const onFocus = () => {
       verifyActiveSession();
     };
@@ -671,7 +753,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       window.removeEventListener('focus', onFocus);
       window.clearInterval(timer);
     };
-  }, [accessToken, currentUser, verifyActiveSession]);
+  }, [isDevPreview, accessToken, currentUser, verifyActiveSession]);
 
   // Guard active session against live approval revocation or role changes
   useEffect(() => {
@@ -2295,7 +2377,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     subjectCode: string;
     assessmentType: AssessmentType;
     maxContinuousMarks: number;
-    components: Record<AssessmentComponentKey, AssessmentComponentConfig>;
+    components: ContinuousAssessmentComponentsMap;
   }): Promise<ContinuousAssessmentConfig> => {
     if (!isAdmin) {
       throw new Error(
@@ -2326,6 +2408,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       components: {
         attendance: { ...input.components.attendance },
         assignments: { ...input.components.assignments },
+        classTest: { ...getComponentConfig(input.components, 'classTest') },
         midExam: { ...input.components.midExam },
         project: { ...input.components.project },
       },
@@ -2360,6 +2443,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       attendanceMax: number;
       assignmentsScore: number;
       assignmentsMax: number;
+      classTestScore?: number;
+      classTestMax?: number;
       midExamScore: number;
       midExamMax: number;
       projectScore: number;
@@ -2393,6 +2478,15 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       params.subjectId,
       params.assessmentType
     );
+    const matchingPart: SubjectPart = params.assessmentType === 'TC' ? 'theory' : 'practical';
+    const ctSummaryFallback = summarizeStudentClassTestMarks({
+      classTests,
+      classTestMarks,
+      students: [],
+      subjectId: params.subjectId,
+      part: matchingPart,
+      semester: params.semester,
+    });
     const activeConfig =
       (isAdmin ? params.configOverride : undefined) ||
       continuousAssessmentConfigs.find(c => c.id === configId) ||
@@ -2400,6 +2494,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         subject,
         semester: params.semester,
         assessmentType: params.assessmentType,
+        classTestDefault: ctSummaryFallback.hasAnyRecordedMarks
+          ? { enabled: true, maxMarks: ctSummaryFallback.totalActiveFullMarks }
+          : undefined,
       });
 
     const configCheck = validateContinuousAssessmentConfig(activeConfig);
@@ -2407,16 +2504,23 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       throw new Error(configCheck.error || 'Active assessment configuration is invalid.');
     }
 
+    const ctCfg = getComponentConfig(activeConfig.components, 'classTest');
+
     // Validate student entries for enabled components before saving
     for (const entry of params.entries) {
       const checks: Array<{ key: AssessmentComponentKey; score: number; max: number }> = [
         { key: 'attendance', score: entry.attendanceScore, max: entry.attendanceMax },
         { key: 'assignments', score: entry.assignmentsScore, max: entry.assignmentsMax },
+        {
+          key: 'classTest',
+          score: entry.classTestScore ?? 0,
+          max: entry.classTestMax ?? (ctCfg.maxMarks || 20),
+        },
         { key: 'midExam', score: entry.midExamScore, max: entry.midExamMax },
         { key: 'project', score: entry.projectScore, max: entry.projectMax },
       ];
       for (const item of checks) {
-        if (activeConfig.components[item.key].enabled) {
+        if (getComponentConfig(activeConfig.components, item.key).enabled) {
           const scoreValidation = validateComponentScoreInput(
             item.score,
             item.max,
@@ -2433,11 +2537,15 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const actorLabel = currentUser.email || currentUser.name || 'Faculty';
 
     const savedMarks: StudentContinuousAssessmentMark[] = params.entries.map(entry => {
+      const resolvedCtScore = Number(entry.classTestScore) || 0;
+      const resolvedCtMax = Number(entry.classTestMax) || ctCfg.maxMarks || 20;
+
       const calc = calculateContinuousAssessmentScore({
         config: activeConfig,
         scores: {
           attendance: { obtained: entry.attendanceScore, max: entry.attendanceMax },
           assignments: { obtained: entry.assignmentsScore, max: entry.assignmentsMax },
+          classTest: { obtained: resolvedCtScore, max: resolvedCtMax },
           midExam: { obtained: entry.midExamScore, max: entry.midExamMax },
           project: { obtained: entry.projectScore, max: entry.projectMax },
         },
@@ -2460,6 +2568,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         attendanceMax: Number(entry.attendanceMax) || activeConfig.components.attendance.maxMarks,
         assignmentsScore: Number(entry.assignmentsScore) || 0,
         assignmentsMax: Number(entry.assignmentsMax) || activeConfig.components.assignments.maxMarks,
+        classTestScore: resolvedCtScore,
+        classTestMax: resolvedCtMax,
         midExamScore: Number(entry.midExamScore) || 0,
         midExamMax: Number(entry.midExamMax) || activeConfig.components.midExam.maxMarks,
         projectScore: Number(entry.projectScore) || 0,
@@ -2472,6 +2582,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           components: {
             attendance: { ...activeConfig.components.attendance },
             assignments: { ...activeConfig.components.assignments },
+            classTest: { ...ctCfg },
             midExam: { ...activeConfig.components.midExam },
             project: { ...activeConfig.components.project },
           },
@@ -2692,6 +2803,219 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return savedMarks;
   };
 
+  // Class Test Management & Student Marks Entry actions
+  const createOrUpdateClassTest = async (input: {
+    id?: string;
+    semester: string;
+    subjectId: string;
+    subjectCode: string;
+    classId: string;
+    part: SubjectPart;
+    title: string;
+    testDate: string;
+    fullMarks: number;
+    passMarks: number;
+  }): Promise<ClassTest> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to manage class tests.');
+    }
+
+    const hasPermission = canUserAccessClassTestPart({
+      user: currentUser,
+      subjectId: input.subjectId,
+      part: input.part,
+      assignments,
+    });
+    if (!hasPermission) {
+      throw new Error(
+        `Access Denied: You are not assigned to the ${input.part === 'practical' ? 'Practical' : 'Theory'} part of this subject.`
+      );
+    }
+
+    const validation = validateClassTestInput({
+      title: input.title,
+      testDate: input.testDate,
+      fullMarks: input.fullMarks,
+      passMarks: input.passMarks,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid class test configuration.');
+    }
+
+    const existing = input.id ? classTests.find(ct => ct.id === input.id) : undefined;
+    const ctId =
+      existing?.id ||
+      input.id ||
+      buildClassTestId(input.semester, input.subjectId, input.part);
+    const nowIso = new Date().toISOString();
+
+    const savedTest: ClassTest = {
+      id: ctId,
+      semester: input.semester,
+      subjectId: input.subjectId,
+      subjectCode: input.subjectCode,
+      classId: input.classId,
+      part: input.part,
+      title: input.title.trim(),
+      testDate: input.testDate.trim(),
+      fullMarks: Number(input.fullMarks),
+      passMarks: Number(input.passMarks),
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+      updatedBy: currentUser.email || currentUser.name || 'Faculty',
+    };
+
+    setClassTests(prev => [...prev.filter(ct => ct.id !== ctId), savedTest]);
+
+    if (!isDevPreview) {
+      try {
+        await setDoc(doc(db, 'classTests', ctId), savedTest);
+      } catch (e) {
+        console.warn('Firestore createOrUpdateClassTest sync:', e);
+      }
+    }
+
+    return savedTest;
+  };
+
+  const deleteClassTest = async (classTestId: string): Promise<void> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to delete a class test.');
+    }
+    const target = classTests.find(ct => ct.id === classTestId);
+    if (!target) return;
+
+    const hasPermission = canUserAccessClassTestPart({
+      user: currentUser,
+      subjectId: target.subjectId,
+      part: target.part,
+      assignments,
+    });
+    if (!hasPermission) {
+      throw new Error('Access Denied: You cannot delete class tests for an unassigned subject.');
+    }
+
+    setClassTests(prev => prev.filter(ct => ct.id !== classTestId));
+    const relatedMarks = classTestMarks.filter(m => m.classTestId === classTestId);
+    setClassTestMarks(prev => prev.filter(m => m.classTestId !== classTestId));
+
+    if (!isDevPreview) {
+      try {
+        await deleteDoc(doc(db, 'classTests', classTestId));
+        if (relatedMarks.length > 0) {
+          for (let i = 0; i < relatedMarks.length; i += 400) {
+            const batch = writeBatch(db);
+            relatedMarks.slice(i, i + 400).forEach(m => {
+              batch.delete(doc(db, 'classTestMarks', m.id));
+            });
+            await batch.commit();
+          }
+        }
+      } catch (e) {
+        console.warn('Firestore deleteClassTest sync:', e);
+      }
+    }
+  };
+
+  const saveClassTestMarks = async (params: {
+    classTestId: string;
+    entries: Array<{
+      studentId: string;
+      status: ClassTestAttendanceStatus;
+      marksObtained: number | null;
+      remarks?: string;
+    }>;
+  }): Promise<StudentClassTestMark[]> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to save class test marks.');
+    }
+
+    const ct = classTests.find(item => item.id === params.classTestId);
+    if (!ct) {
+      throw new Error('Selected Class Test could not be found.');
+    }
+
+    const hasPermission = canUserAccessClassTestPart({
+      user: currentUser,
+      subjectId: ct.subjectId,
+      part: ct.part,
+      assignments,
+    });
+    if (!hasPermission) {
+      throw new Error(
+        `Access Denied: You are not assigned to the ${ct.part === 'practical' ? 'Practical' : 'Theory'} part of this subject.`
+      );
+    }
+
+    for (const entry of params.entries) {
+      const check = validateClassTestStudentScore({
+        status: entry.status,
+        marksObtained: entry.marksObtained,
+        fullMarks: ct.fullMarks,
+      });
+      if (!check.valid) {
+        throw new Error(check.error || 'Invalid student class test score.');
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = currentUser.email || currentUser.name || 'Faculty';
+
+    const savedMarks: StudentClassTestMark[] = params.entries.map(entry => {
+      const resolvedMark =
+        entry.status === 'absent'
+          ? 0
+          : entry.marksObtained !== null &&
+              entry.marksObtained !== undefined &&
+              Number.isFinite(Number(entry.marksObtained))
+            ? Number(entry.marksObtained)
+            : null;
+      const trimmedRemarks = entry.remarks?.trim();
+
+      const docObj: StudentClassTestMark = {
+        id: buildClassTestMarkId(ct.id, entry.studentId),
+        classTestId: ct.id,
+        semester: ct.semester,
+        subjectId: ct.subjectId,
+        subjectCode: ct.subjectCode,
+        classId: ct.classId,
+        part: ct.part,
+        studentId: entry.studentId,
+        status: entry.status,
+        marksObtained: resolvedMark,
+        fullMarks: ct.fullMarks,
+        updatedAt: nowIso,
+        updatedBy: actorLabel,
+      };
+      if (trimmedRemarks) {
+        docObj.remarks = trimmedRemarks;
+      }
+      return docObj;
+    });
+
+    const savedIds = new Set(savedMarks.map(m => m.id));
+    setClassTestMarks(prev => [...prev.filter(m => !savedIds.has(m.id)), ...savedMarks]);
+
+    if (!isDevPreview) {
+      try {
+        for (let i = 0; i < savedMarks.length; i += 400) {
+          const chunk = savedMarks.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach(m => {
+            const cleanMark: Record<string, unknown> = { ...m };
+            Object.keys(cleanMark).forEach(k => cleanMark[k] === undefined && delete cleanMark[k]);
+            batch.set(doc(db, 'classTestMarks', m.id), cleanMark);
+          });
+          await batch.commit();
+        }
+      } catch (e) {
+        console.warn('Firestore saveClassTestMarks sync:', e);
+      }
+    }
+
+    return savedMarks;
+  };
+
   const resetToDefaultBTEBData = async () => {
     setSubjects(BTEB_CURRICULUM_2022_SUBJECTS);
     setClasses(BTEB_CLASSES);
@@ -2708,6 +3032,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setContinuousAssessmentMarks([]);
     setMidExamConfigs([]);
     setMidExamMarks([]);
+    setClassTests([]);
+    setClassTestMarks([]);
     await seedInitialFirestore();
   };
 
@@ -2725,6 +3051,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setContinuousAssessmentMarks([]);
     setMidExamConfigs([]);
     setMidExamMarks([]);
+    setClassTests([]);
+    setClassTestMarks([]);
     setUsers(prev => prev.filter(u => !DEMO_USER_IDS.has(u.id)));
 
     try {
@@ -2742,6 +3070,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         'continuousAssessmentMarks',
         'midExamConfigs',
         'midExamMarks',
+        'classTests',
+        'classTestMarks',
       ];
       for (const col of collectionsToWipe) {
         const snap = await getDocs(collection(db, col));
@@ -2795,6 +3125,8 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         continuousAssessmentMarks,
         midExamConfigs,
         midExamMarks,
+        classTests,
+        classTestMarks,
         isAuthenticated,
         isAdmin,
         isRootUser,
@@ -2838,6 +3170,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         saveContinuousAssessmentMarks,
         saveMidExamConfig,
         saveMidExamMarks,
+        createOrUpdateClassTest,
+        deleteClassTest,
+        saveClassTestMarks,
         resetToDefaultBTEBData,
         clearAllDemoData,
       }}

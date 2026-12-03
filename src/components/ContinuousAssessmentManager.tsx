@@ -26,6 +26,7 @@ import {
   exportContinuousAssessmentToCSV,
   filterSubjectsForAssessment,
   getBtebContinuousMarkDistribution,
+  getComponentConfig,
   getDefaultContinuousAssessmentConfig,
   GradeBucket,
   isMarkSnapshotOutdated,
@@ -36,6 +37,7 @@ import {
   validateComponentScoreInput,
   validateContinuousAssessmentConfig,
 } from '../utils/continuousAssessmentLogic';
+import { summarizeStudentClassTestMarks } from '../utils/classTestLogic';
 import { generateContinuousAssessmentPDF } from '../utils/pdfContinuousAssessment';
 import {
   AlertTriangle,
@@ -65,6 +67,7 @@ interface ContinuousAssessmentManagerProps {
   initialSubjectId?: string;
   initialAssessmentType?: AssessmentType;
   onOpenMidExam?: (subjectId?: string, part?: SubjectPart) => void;
+  onOpenClassTests?: (subjectId?: string, part?: SubjectPart) => void;
 }
 
 type StudentDraftScores = ContinuousStudentDraft;
@@ -82,18 +85,23 @@ function buildDraftFromConfigAndMark(
     attendanceMax: number;
     assignmentsScore: number;
     assignmentsMax: number;
+    classTestScore?: number;
+    classTestMax?: number;
     midExamScore: number;
     midExamMax: number;
     projectScore: number;
     projectMax: number;
   }
 ): StudentDraftScores {
+  const ctDefaultMax = getComponentConfig(config.components, 'classTest').maxMarks || 20;
   if (existing) {
     return {
       attendanceScore: String(existing.attendanceScore),
       attendanceMax: String(existing.attendanceMax || config.components.attendance.maxMarks),
       assignmentsScore: String(existing.assignmentsScore),
       assignmentsMax: String(existing.assignmentsMax || config.components.assignments.maxMarks),
+      classTestScore: String(existing.classTestScore ?? 0),
+      classTestMax: String(existing.classTestMax || ctDefaultMax),
       midExamScore: String(existing.midExamScore),
       midExamMax: String(existing.midExamMax || config.components.midExam.maxMarks),
       projectScore: String(existing.projectScore),
@@ -105,6 +113,8 @@ function buildDraftFromConfigAndMark(
     attendanceMax: String(config.components.attendance.maxMarks || 100),
     assignmentsScore: '0',
     assignmentsMax: String(config.components.assignments.maxMarks || 100),
+    classTestScore: '0',
+    classTestMax: String(ctDefaultMax),
     midExamScore: '0',
     midExamMax: String(config.components.midExam.maxMarks || 30),
     projectScore: '0',
@@ -122,6 +132,10 @@ function draftToComponentScores(draft: StudentDraftScores): StudentComponentScor
       obtained: toNumericOrZero(draft.assignmentsScore),
       max: Math.max(1, toNumericOrZero(draft.assignmentsMax) || 100),
     },
+    classTest: {
+      obtained: toNumericOrZero(draft.classTestScore ?? '0'),
+      max: Math.max(1, toNumericOrZero(draft.classTestMax ?? '20') || 20),
+    },
     midExam: {
       obtained: toNumericOrZero(draft.midExamScore),
       max: Math.max(1, toNumericOrZero(draft.midExamMax) || 30),
@@ -137,6 +151,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
   initialSubjectId,
   initialAssessmentType,
   onOpenMidExam,
+  onOpenClassTests,
 }) => {
   const {
     currentUser,
@@ -150,6 +165,8 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     courseworkAssignments,
     studentEvaluations,
     midExamMarks,
+    classTests,
+    classTestMarks,
     continuousAssessmentConfigs,
     continuousAssessmentMarks,
     saveContinuousAssessmentConfig,
@@ -267,6 +284,36 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     }
   }, [selectedSubject, selectedAssessmentType, canAccessTC, canAccessPC]);
 
+  const classStudents: Student[] = useMemo(() => {
+    if (!selectedClass) return [];
+    return [...students]
+      .filter(s => s.classId === selectedClass.id && s.status === 'active')
+      .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }));
+  }, [students, selectedClass]);
+
+  const targetPartForCT: SubjectPart = selectedAssessmentType === 'PC' ? 'practical' : 'theory';
+
+  const ctAggregateSummary = useMemo(() => {
+    if (!selectedSubject) {
+      return summarizeStudentClassTestMarks({
+        classTests: [],
+        classTestMarks: [],
+        students: [],
+        subjectId: '',
+        part: targetPartForCT,
+        semester: selectedSemester,
+      });
+    }
+    return summarizeStudentClassTestMarks({
+      classTests,
+      classTestMarks,
+      students: classStudents,
+      subjectId: selectedSubject.id,
+      part: targetPartForCT,
+      semester: selectedSemester,
+    });
+  }, [classTests, classTestMarks, classStudents, selectedSubject, targetPartForCT, selectedSemester]);
+
   // Active persisted or BTEB-default config for (semester, subjectId, assessmentType)
   const persistedConfig: ContinuousAssessmentConfig | null = useMemo(() => {
     if (!selectedSubject) return null;
@@ -281,9 +328,19 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
         subject: selectedSubject,
         semester: selectedSemester,
         assessmentType: selectedAssessmentType,
+        classTestDefault: ctAggregateSummary.hasAnyRecordedMarks
+          ? { enabled: true, maxMarks: ctAggregateSummary.totalActiveFullMarks }
+          : undefined,
       })
     );
-  }, [selectedSubject, selectedSemester, selectedAssessmentType, continuousAssessmentConfigs]);
+  }, [
+    selectedSubject,
+    selectedSemester,
+    selectedAssessmentType,
+    continuousAssessmentConfigs,
+    ctAggregateSummary.hasAnyRecordedMarks,
+    ctAggregateSummary.totalActiveFullMarks,
+  ]);
 
   const hasSavedCustomConfig = useMemo(() => {
     if (!selectedSubject) return false;
@@ -304,10 +361,11 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       setConfigDraft({
         ...persistedConfig,
         components: {
-          attendance: { ...persistedConfig.components.attendance },
-          assignments: { ...persistedConfig.components.assignments },
-          midExam: { ...persistedConfig.components.midExam },
-          project: { ...persistedConfig.components.project },
+          attendance: { ...getComponentConfig(persistedConfig.components, 'attendance') },
+          assignments: { ...getComponentConfig(persistedConfig.components, 'assignments') },
+          classTest: { ...getComponentConfig(persistedConfig.components, 'classTest') },
+          midExam: { ...getComponentConfig(persistedConfig.components, 'midExam') },
+          project: { ...getComponentConfig(persistedConfig.components, 'project') },
         },
       });
     } else {
@@ -326,13 +384,6 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     }
     return validateContinuousAssessmentConfig(effectiveConfig);
   }, [effectiveConfig]);
-
-  const classStudents: Student[] = useMemo(() => {
-    if (!selectedClass) return [];
-    return [...students]
-      .filter(s => s.classId === selectedClass.id && s.status === 'active')
-      .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }));
-  }, [students, selectedClass]);
 
   const [studentDrafts, setStudentDrafts] = useState<Record<string, StudentDraftScores>>({});
   const [hasUnsavedMarks, setHasUnsavedMarks] = useState<boolean>(false);
@@ -382,12 +433,12 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
   // Keep quickMaxTarget enabled and quickScaleInput synced with config default scale
   useEffect(() => {
     if (!effectiveConfig) return;
-    if (quickMaxTarget !== 'all' && !effectiveConfig.components[quickMaxTarget]?.enabled) {
+    if (quickMaxTarget !== 'all' && !getComponentConfig(effectiveConfig.components, quickMaxTarget).enabled) {
       setQuickMaxTarget('all');
       return;
     }
     if (quickMaxTarget !== 'all') {
-      setQuickScaleInput(String(effectiveConfig.components[quickMaxTarget].maxMarks || 100));
+      setQuickScaleInput(String(getComponentConfig(effectiveConfig.components, quickMaxTarget).maxMarks || 100));
     }
   }, [quickMaxTarget, effectiveConfig]);
 
@@ -558,12 +609,13 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     patch: Partial<AssessmentComponentConfig>
   ) => {
     if (!isAdmin || !configDraft) return;
+    const prevComp = getComponentConfig(configDraft.components, key);
     setConfigDraft({
       ...configDraft,
       components: {
         ...configDraft.components,
         [key]: {
-          ...configDraft.components[key],
+          ...prevComp,
           ...patch,
         },
       },
@@ -621,6 +673,27 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     });
   };
 
+  const handleApplyClassTestsPreset = () => {
+    if (!isAdmin || !selectedSubject) return;
+    const ctMax =
+      ctAggregateSummary.totalActiveFullMarks > 0
+        ? ctAggregateSummary.totalActiveFullMarks
+        : ctAggregateSummary.totalDefinedFullMarks > 0
+          ? ctAggregateSummary.totalDefinedFullMarks
+          : 20;
+    const def = getDefaultContinuousAssessmentConfig({
+      subject: selectedSubject,
+      semester: selectedSemester,
+      assessmentType: selectedAssessmentType,
+      classTestDefault: { enabled: true, maxMarks: ctMax },
+    });
+    setConfigDraft(def);
+    setStatusMessage({
+      type: 'success',
+      text: `Enabled Class Tests (Sum) at 15% weight (Max ${ctMax}) for ${selectedSubject.code}. Click Save Configuration to persist.`,
+    });
+  };
+
   const updateStudentScoreField = (
     studentId: string,
     field: keyof StudentDraftScores,
@@ -652,11 +725,14 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       records,
       courseworkAssignments,
       studentEvaluations,
+      classTests,
+      classTestMarks,
       midExamMarks,
     });
 
     let attendanceUpdatedCount = 0;
     let assignmentsUpdatedCount = 0;
+    let classTestUpdatedCount = 0;
     let midExamUpdatedCount = 0;
 
     classStudents.forEach(stu => {
@@ -667,10 +743,15 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       if (stuSync?.assignmentsPct !== null && stuSync?.assignmentsPct !== undefined) {
         assignmentsUpdatedCount++;
       }
+      if (stuSync?.classTestScore !== null && stuSync?.classTestScore !== undefined) {
+        classTestUpdatedCount++;
+      }
       if (stuSync?.midExamScore !== null && stuSync?.midExamScore !== undefined) {
         midExamUpdatedCount++;
       }
     });
+
+    const ctConfigMax = getComponentConfig(effectiveConfig.components, 'classTest').maxMarks || 20;
 
     setStudentDrafts(prev => {
       const next = { ...prev };
@@ -687,6 +768,10 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
           updated.assignmentsScore = String(stuSync.assignmentsPct);
           updated.assignmentsMax = '100';
         }
+        if (stuSync?.classTestScore !== null && stuSync?.classTestScore !== undefined) {
+          updated.classTestScore = String(stuSync.classTestScore);
+          updated.classTestMax = String(stuSync.classTestMax || ctConfigMax);
+        }
         if (stuSync?.midExamScore !== null && stuSync?.midExamScore !== undefined) {
           updated.midExamScore = String(stuSync.midExamScore);
           updated.midExamMax = String(
@@ -698,16 +783,21 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       return next;
     });
 
-    if (attendanceUpdatedCount > 0 || assignmentsUpdatedCount > 0 || midExamUpdatedCount > 0) {
+    if (
+      attendanceUpdatedCount > 0 ||
+      assignmentsUpdatedCount > 0 ||
+      classTestUpdatedCount > 0 ||
+      midExamUpdatedCount > 0
+    ) {
       setHasUnsavedMarks(true);
       setStatusMessage({
         type: 'success',
-        text: `Synced ${attendanceUpdatedCount} attendance percentage(s), ${assignmentsUpdatedCount} graded assignment score(s), and ${midExamUpdatedCount} mid exam score(s) for ${selectedSubject.code} (${selectedAssessmentType}). Review and click Save Marks to store.`,
+        text: `Synced ${attendanceUpdatedCount} attendance %, ${assignmentsUpdatedCount} assignment score(s), ${classTestUpdatedCount} summed Class Test total(s), and ${midExamUpdatedCount} Mid Exam score(s) for ${selectedSubject.code} (${selectedAssessmentType}). Review and click Save ${selectedAssessmentType} Marks to store.`,
       });
     } else {
       setStatusMessage({
         type: 'error',
-        text: `No recorded ${selectedAssessmentType === 'TC' ? 'Theory' : 'Practical'} attendance sessions, graded assignments, or mid exam marks found yet for ${selectedSubject.code}. You can enter scores directly below.`,
+        text: `No recorded ${selectedAssessmentType === 'TC' ? 'Theory' : 'Practical'} attendance sessions, graded assignments, class tests, or mid exam marks found yet for ${selectedSubject.code}. You can enter scores directly below.`,
       });
     }
   };
@@ -744,10 +834,11 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       const draft = applied.drafts[stu.id] || buildDraftFromConfigAndMark(effectiveConfig);
       const scores = draftToComponentScores(draft);
       for (const key of COMPONENT_KEYS) {
-        if (!effectiveConfig.components[key].enabled) continue;
+        if (!getComponentConfig(effectiveConfig.components, key).enabled) continue;
+        const scoreEntry = scores[key] || { obtained: 0, max: 20 };
         const check = validateComponentScoreInput(
-          scores[key].obtained,
-          scores[key].max,
+          scoreEntry.obtained,
+          scoreEntry.max,
           `${stu.name} (${stu.rollNumber}) — ${COMPONENT_METADATA[key].label}`
         );
         if (!check.valid) {
@@ -780,6 +871,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
 
     setIsApplyingQuickMax(true);
     try {
+      const ctFallbackMax = getComponentConfig(effectiveConfig.components, 'classTest').maxMarks || 20;
       const entries = classStudents.map(stu => {
         const draft = applied.drafts[stu.id] || buildDraftFromConfigAndMark(effectiveConfig);
         return {
@@ -788,6 +880,8 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
           attendanceMax: Math.max(1, toNumericOrZero(draft.attendanceMax) || 100),
           assignmentsScore: toNumericOrZero(draft.assignmentsScore),
           assignmentsMax: Math.max(1, toNumericOrZero(draft.assignmentsMax) || 100),
+          classTestScore: toNumericOrZero(draft.classTestScore ?? '0'),
+          classTestMax: Math.max(1, toNumericOrZero(draft.classTestMax ?? '') || ctFallbackMax),
           midExamScore: toNumericOrZero(draft.midExamScore),
           midExamMax: Math.max(1, toNumericOrZero(draft.midExamMax) || 30),
           projectScore: toNumericOrZero(draft.projectScore),
@@ -844,10 +938,11 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       const draft = studentDrafts[stu.id] || buildDraftFromConfigAndMark(effectiveConfig);
       const scores = draftToComponentScores(draft);
       for (const key of COMPONENT_KEYS) {
-        if (!effectiveConfig.components[key].enabled) continue;
+        if (!getComponentConfig(effectiveConfig.components, key).enabled) continue;
+        const scoreEntry = scores[key] || { obtained: 0, max: 20 };
         const check = validateComponentScoreInput(
-          scores[key].obtained,
-          scores[key].max,
+          scoreEntry.obtained,
+          scoreEntry.max,
           `${stu.name} (${stu.rollNumber}) — ${COMPONENT_METADATA[key].label}`
         );
         if (!check.valid) {
@@ -863,6 +958,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
     setIsSavingMarks(true);
     setStatusMessage(null);
     try {
+      const ctFallbackMax = getComponentConfig(effectiveConfig.components, 'classTest').maxMarks || 20;
       const entries = classStudents.map(stu => {
         const draft = studentDrafts[stu.id] || buildDraftFromConfigAndMark(effectiveConfig);
         return {
@@ -871,6 +967,8 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
           attendanceMax: Math.max(1, toNumericOrZero(draft.attendanceMax) || 100),
           assignmentsScore: toNumericOrZero(draft.assignmentsScore),
           assignmentsMax: Math.max(1, toNumericOrZero(draft.assignmentsMax) || 100),
+          classTestScore: toNumericOrZero(draft.classTestScore ?? '0'),
+          classTestMax: Math.max(1, toNumericOrZero(draft.classTestMax ?? '') || ctFallbackMax),
           midExamScore: toNumericOrZero(draft.midExamScore),
           midExamMax: Math.max(1, toNumericOrZero(draft.midExamMax) || 30),
           projectScore: toNumericOrZero(draft.projectScore),
@@ -954,8 +1052,8 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
       : undefined;
 
   const activeWeightSummary = effectiveConfig
-    ? COMPONENT_KEYS.filter(k => effectiveConfig.components[k].enabled)
-        .map(k => `${COMPONENT_METADATA[k].shortLabel} ${effectiveConfig.components[k].weight}%`)
+    ? COMPONENT_KEYS.filter(k => getComponentConfig(effectiveConfig.components, k).enabled)
+        .map(k => `${COMPONENT_METADATA[k].shortLabel} ${getComponentConfig(effectiveConfig.components, k).weight}%`)
         .join(' · ')
     : '';
 
@@ -976,7 +1074,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
             T.C &amp; P.C Marks Management
           </h1>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Evaluate Attendance, Assignments, Mid Examination, and optional Project marks using configurable subject-wise and semester-wise weight rules.
+            Evaluate Attendance, Assignments, Class Tests (Sum), Mid Examination, and optional Project marks using configurable subject-wise and semester-wise weight rules.
           </p>
         </div>
 
@@ -1001,6 +1099,22 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
 
           {selectedSubject && effectiveConfig && (
             <>
+              {onOpenClassTests && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenClassTests(
+                      selectedSubject.id,
+                      selectedAssessmentType === 'PC' ? 'practical' : 'theory'
+                    )
+                  }
+                  className="h-10 sm:h-9 px-3 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  title="Enter Class Test marks (all CTs sum into this assessment)"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Input Class Tests</span>
+                </button>
+              )}
               {onOpenMidExam && (
                 <button
                   type="button"
@@ -1022,10 +1136,10 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                 onClick={handleSyncAttendanceAndAssignments}
                 disabled={classStudents.length === 0 || !isAssessmentEditable}
                 className="h-10 sm:h-9 px-3 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                title="Auto-fill Attendance %, Assignment %, and Mid Exam marks from recorded sessions, graded coursework, and Mid Exam desk"
+                title="Auto-fill Attendance %, Assignment %, summed Class Test totals, and Mid Exam marks"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>Sync Att, Tasks &amp; Mid</span>
+                <span>Sync Att, CT, Tasks &amp; Mid</span>
               </button>
               <button
                 type="button"
@@ -1285,7 +1399,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
               </div>
 
               {/* Max Continuous Marks + Component Rules Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
                 {/* Applicable Max Marks Card */}
                 <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-2">
                   <div>
@@ -1324,10 +1438,10 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                   />
                 </div>
 
-                {/* Four Component Config Cards */}
+                {/* Five Component Config Cards */}
                 {COMPONENT_KEYS.map(key => {
                   const meta = COMPONENT_METADATA[key];
-                  const comp = effectiveConfig.components[key];
+                  const comp = getComponentConfig(effectiveConfig.components, key);
                   return (
                     <div
                       key={key}
@@ -1447,7 +1561,17 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                 </div>
 
                 {isAdmin && (
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!getComponentConfig(effectiveConfig.components, 'classTest').enabled && (
+                      <button
+                        type="button"
+                        onClick={handleApplyClassTestsPreset}
+                        className="h-9 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Include Class Tests (15%)</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleResetConfigToBtebDefault}
@@ -1468,6 +1592,25 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                   </div>
                 )}
               </div>
+
+              {!getComponentConfig(effectiveConfig.components, 'classTest').enabled &&
+                ctAggregateSummary.hasAnyRecordedMarks && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span>
+                      <strong>{ctAggregateSummary.activeTestsCount} Class Test(s)</strong> (Max{' '}
+                      <span className="font-mono font-semibold">{ctAggregateSummary.totalActiveFullMarks}</span>) are recorded for this subject, but Class Tests (Sum) weight is currently 0% in Weight Rules.
+                    </span>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={handleApplyClassTestsPreset}
+                        className="h-7 px-2.5 bg-white hover:bg-amber-100 border border-amber-300 rounded-md text-[11px] font-semibold text-amber-900 whitespace-nowrap shrink-0"
+                      >
+                        Enable Class Tests (15%)
+                      </button>
+                    )}
+                  </div>
+                )}
             </section>
           )}
 
@@ -1816,9 +1959,9 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                         className="h-8 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                       >
                         <option value="all">All Enabled Components</option>
-                        {COMPONENT_KEYS.filter(k => effectiveConfig.components[k].enabled).map(k => (
+                        {COMPONENT_KEYS.filter(k => getComponentConfig(effectiveConfig.components, k).enabled).map(k => (
                           <option key={k} value={k}>
-                            {COMPONENT_METADATA[k].label} (Max {effectiveConfig.components[k].maxMarks})
+                            {COMPONENT_METADATA[k].label} (Max {getComponentConfig(effectiveConfig.components, k).maxMarks})
                           </option>
                         ))}
                       </select>
@@ -1914,24 +2057,24 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                          <th className="py-3 px-4">Student</th>
+                          <th className="py-3 px-3">Student</th>
                           {COMPONENT_KEYS.map(key => {
-                            const comp = effectiveConfig.components[key];
+                            const comp = getComponentConfig(effectiveConfig.components, key);
                             if (!comp.enabled) return null;
                             return (
-                              <th key={key} className="py-3 px-3 min-w-[140px]">
-                                <div>{COMPONENT_METADATA[key].label}</div>
-                                <div className="text-[10px] font-normal normal-case text-slate-400">
-                                  Weight {comp.weight}% (Score / Max)
+                              <th key={key} className="py-3 px-2">
+                                <div className="whitespace-nowrap">{COMPONENT_METADATA[key].label}</div>
+                                <div className="text-[10px] font-normal normal-case text-slate-400 whitespace-nowrap">
+                                  Wt {comp.weight}% (Score / Max)
                                 </div>
                               </th>
                             );
                           })}
-                          <th className="py-3 px-3 text-right">Weighted %</th>
-                          <th className="py-3 px-3 text-right">
+                          <th className="py-3 px-2 text-right whitespace-nowrap">Weighted %</th>
+                          <th className="py-3 px-2 text-right whitespace-nowrap">
                             Final {selectedAssessmentType} (/{effectiveConfig.maxContinuousMarks})
                           </th>
-                          <th className="py-3 px-4 text-right">Details</th>
+                          <th className="py-3 px-3 text-right whitespace-nowrap">Details</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs">
@@ -1959,8 +2102,8 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                               key={stu.id}
                               className="hover:bg-slate-50/70 transition-colors align-top"
                             >
-                              <td className="py-3 px-4">
-                                <div className="flex items-center gap-2.5 min-w-[170px]">
+                              <td className="py-3 px-3">
+                                <div className="flex items-center gap-2 min-w-[140px]">
                                   <Avatar src={stu.avatar} name={stu.name} size="sm" />
                                   <div className="min-w-0">
                                     <p className="font-semibold text-slate-900 truncate">
@@ -1974,26 +2117,27 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                               </td>
 
                               {COMPONENT_KEYS.map(key => {
-                                const comp = effectiveConfig.components[key];
+                                const comp = getComponentConfig(effectiveConfig.components, key);
                                 if (!comp.enabled) return null;
 
                                 const scoreField = `${key}Score` as keyof StudentDraftScores;
                                 const maxField = `${key}Max` as keyof StudentDraftScores;
                                 const compCalc = calc?.breakdown[key];
-                                const scoreNum = toNumericOrZero(draft[scoreField]);
-                                const maxNum = Math.max(1, toNumericOrZero(draft[maxField]) || 100);
+                                const scoreNum = toNumericOrZero(draft[scoreField] ?? '0');
+                                const maxNum = Math.max(1, toNumericOrZero(draft[maxField] ?? '') || comp.maxMarks || 100);
                                 const isInvalid = scoreNum < 0 || scoreNum > maxNum;
+                                const stuCtAgg = key === 'classTest' ? ctAggregateSummary.byStudentId[stu.id] : undefined;
 
                                 return (
-                                  <td key={key} className="py-3 px-3">
-                                    <div className="flex items-center gap-1">
+                                  <td key={key} className="py-3 px-2">
+                                    <div className="flex items-center gap-0.5">
                                       <input
                                         type="number"
                                         min={0}
                                         step="0.5"
                                         disabled={!isAssessmentEditable}
                                         aria-label={`${stu.name} ${COMPONENT_METADATA[key].label} score`}
-                                        value={draft[scoreField]}
+                                        value={draft[scoreField] ?? '0'}
                                         onChange={e =>
                                           updateStudentScoreField(
                                             stu.id,
@@ -2001,7 +2145,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                             e.target.value
                                           )
                                         }
-                                        className={`w-16 h-8 px-2 text-xs font-mono font-semibold rounded-md border focus:outline-none focus:ring-2 ${
+                                        className={`w-[54px] h-8 px-1.5 text-xs font-mono font-semibold rounded-md border focus:outline-none focus:ring-2 ${
                                           isInvalid
                                             ? 'border-rose-400 bg-rose-50 text-rose-800 focus:ring-rose-500/20'
                                             : 'border-slate-200 bg-white text-slate-900 focus:ring-emerald-600/20 focus:border-emerald-600'
@@ -2014,7 +2158,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                         step="1"
                                         disabled={!isAssessmentEditable}
                                         aria-label={`${stu.name} ${COMPONENT_METADATA[key].label} max marks`}
-                                        value={draft[maxField]}
+                                        value={draft[maxField] ?? String(comp.maxMarks || 20)}
                                         onChange={e =>
                                           updateStudentScoreField(
                                             stu.id,
@@ -2022,7 +2166,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                             e.target.value
                                           )
                                         }
-                                        className="w-14 h-8 px-1.5 text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                                        className="w-[46px] h-8 px-1 text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                                       />
                                     </div>
                                     <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-slate-500">
@@ -2031,16 +2175,21 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                         +{compCalc?.contributionPct.toFixed(1)}%
                                       </span>
                                     </div>
+                                    {stuCtAgg && stuCtAgg.activeTestsCount > 0 && (
+                                      <div className="mt-0.5 text-[10px] text-slate-500 font-mono truncate max-w-[110px]">
+                                        Sum of {stuCtAgg.activeTestsCount} CT{stuCtAgg.activeTestsCount === 1 ? '' : 's'}
+                                      </div>
+                                    )}
                                   </td>
                                 );
                               })}
 
-                              <td className="py-3 px-3 text-right font-mono font-semibold text-slate-700 tabular-nums">
+                              <td className="py-3 px-2 text-right font-mono font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                                 {calc ? `${calc.totalPercentage.toFixed(2)}%` : '0.00%'}
                               </td>
 
-                              <td className="py-3 px-3 text-right tabular-nums">
-                                <span className="inline-flex items-baseline gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono font-bold">
+                              <td className="py-3 px-2 text-right tabular-nums whitespace-nowrap">
+                                <span className="inline-flex items-baseline gap-1 px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono font-bold whitespace-nowrap">
                                   <span>{calc ? calc.finalMarks.toFixed(2) : '0.00'}</span>
                                   <span className="text-[10px] font-normal text-emerald-700">
                                     / {effectiveConfig.maxContinuousMarks}
@@ -2053,14 +2202,14 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                 )}
                               </td>
 
-                              <td className="py-3 px-4 text-right">
+                              <td className="py-3 px-3 text-right whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => setBreakdownStudentId(stu.id)}
-                                  className="h-8 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                                  className="h-8 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                                   aria-label={`View breakdown for ${stu.name}`}
                                 >
-                                  <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                  <Eye className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                                   <span>Breakdown</span>
                                 </button>
                               </td>
@@ -2107,7 +2256,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
 
                           <div className="grid grid-cols-2 gap-2.5">
                             {COMPONENT_KEYS.map(key => {
-                              const comp = effectiveConfig.components[key];
+                              const comp = getComponentConfig(effectiveConfig.components, key);
                               if (!comp.enabled) return null;
                               const scoreField = `${key}Score` as keyof StudentDraftScores;
                               const maxField = `${key}Max` as keyof StudentDraftScores;
@@ -2133,7 +2282,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                       step="0.5"
                                       disabled={!isAssessmentEditable}
                                       aria-label={`${stu.name} ${COMPONENT_METADATA[key].label} score`}
-                                      value={draft[scoreField]}
+                                      value={draft[scoreField] ?? '0'}
                                       onChange={e =>
                                         updateStudentScoreField(
                                           stu.id,
@@ -2150,7 +2299,7 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                                       step="1"
                                       disabled={!isAssessmentEditable}
                                       aria-label={`${stu.name} ${COMPONENT_METADATA[key].label} max`}
-                                      value={draft[maxField]}
+                                      value={draft[maxField] ?? String(comp.maxMarks || 20)}
                                       onChange={e =>
                                         updateStudentScoreField(
                                           stu.id,
@@ -2238,17 +2387,31 @@ export const ContinuousAssessmentManager: React.FC<ContinuousAssessmentManagerPr
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {COMPONENT_KEYS.map(key => {
                       const item = breakdownCalculation.breakdown[key];
+                      const stuCtBreakdown =
+                        key === 'classTest' && breakdownStudent
+                          ? ctAggregateSummary.byStudentId[breakdownStudent.id]
+                          : undefined;
                       return (
                         <tr
                           key={key}
                           className={item.enabled ? 'text-slate-800' : 'text-slate-400 bg-slate-50/50'}
                         >
                           <td className="py-2.5 px-3 font-sans font-semibold">
-                            {item.label}
-                            {!item.enabled && (
-                              <span className="ml-1.5 text-[10px] font-normal text-slate-400">
-                                (Disabled)
-                              </span>
+                            <div>
+                              {item.label}
+                              {!item.enabled && (
+                                <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                                  (Disabled)
+                                </span>
+                              )}
+                            </div>
+                            {stuCtBreakdown && stuCtBreakdown.activeTestsCount > 0 && (
+                              <div className="text-[10px] font-mono font-normal text-slate-500 mt-0.5">
+                                {stuCtBreakdown.perTest
+                                  .filter(t => t.isActiveTest)
+                                  .map(t => `${t.title}: ${t.obtained ?? 0}/${t.fullMarks}`)
+                                  .join(' + ')}
+                              </div>
                             )}
                           </td>
                           <td className="py-2.5 px-3 text-right">

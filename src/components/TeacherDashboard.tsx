@@ -37,6 +37,7 @@ interface TeacherDashboardProps {
   onStartAttendance: (subjectId: string, part?: SubjectPart, date?: string) => void;
   onViewReports: (subjectId: string, part?: SubjectPart) => void;
   onOpenAssignments?: (subjectId?: string, part?: SubjectPart) => void;
+  onOpenClassTests?: (subjectId?: string, part?: SubjectPart) => void;
   onOpenMidExam?: (subjectId?: string, part?: SubjectPart) => void;
   onOpenFormFillup?: (classId?: string) => void;
   onOpenUserProfile?: () => void;
@@ -47,6 +48,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onStartAttendance,
   onViewReports,
   onOpenAssignments,
+  onOpenClassTests,
   onOpenMidExam,
   onOpenFormFillup,
   onOpenUserProfile,
@@ -591,6 +593,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <span>Assignments</span>
               </button>
             )}
+            {teacherAssignments.length > 0 && onOpenClassTests && (
+              <button
+                type="button"
+                onClick={() => onOpenClassTests()}
+                className="inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                title="Enter Class Test marks (sum feeds Continuous Assessment)"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Class Tests</span>
+              </button>
+            )}
             {teacherAssignments.length > 0 && onOpenMidExam && (
               <button
                 type="button"
@@ -758,6 +771,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         aria-label={`Assignments for ${subject.name} (${part})`}
                       >
                         <ClipboardList className="w-4 h-4" />
+                      </button>
+                    )}
+                    {onOpenClassTests && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenClassTests(subject.id, part)}
+                        className="h-9 w-9 inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors shrink-0"
+                        title="Enter Class Test marks for this subject"
+                        aria-label={`Class Tests for ${subject.name} (${part})`}
+                      >
+                        <ClipboardCheck className="w-4 h-4" />
                       </button>
                     )}
                     {onOpenMidExam && (
