@@ -131,8 +131,19 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({ onBack }) => {
     e.target.value = '';
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
-      setErrorMessage('Please upload a valid PNG, JPG, or WebP image file.');
+    const allowedImageTypes = new Set([
+      'image/png',
+      'image/jpeg',
+      'image/jpg',
+      'image/webp',
+      'image/gif',
+    ]);
+    if (!allowedImageTypes.has(file.type.toLowerCase())) {
+      setErrorMessage('Please upload a valid PNG, JPG, WebP, or GIF image file.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage('Profile photo size must be 5 MB or smaller.');
       return;
     }
 
@@ -304,7 +315,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({ onBack }) => {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/png,image/jpeg,image/webp,image/gif"
                 onChange={handlePhotoUpload}
                 className="hidden"
                 aria-label="Upload profile photo"

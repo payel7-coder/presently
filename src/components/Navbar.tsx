@@ -29,6 +29,7 @@ import {
   Award,
   FileCheck2,
   TrendingUp,
+  ScrollText,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -54,6 +55,7 @@ const NAV_ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string 
   'bar-chart-3': BarChart3,
   users: Users,
   school: School,
+  'scroll-text': ScrollText,
 };
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -304,17 +306,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <span>Switch Account / Sign In</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowUserDropdown(false);
-                          setShowResetConfirm(true);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-lg text-left text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-                      >
-                        <RotateCcw className="w-4 h-4 text-slate-500 shrink-0" />
-                        <span>Restore BTEB 2022 Defaults</span>
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUserDropdown(false);
+                            setShowResetConfirm(true);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-lg text-left text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                        >
+                          <RotateCcw className="w-4 h-4 text-slate-500 shrink-0" />
+                          <span>Restore BTEB 2022 Defaults</span>
+                        </button>
+                      )}
 
                       <div className="my-1 border-t border-slate-100" />
 
@@ -544,17 +548,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <span>Switch Account / Sign In</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    setShowResetConfirm(true);
-                  }}
-                  className="w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-                >
-                  <RotateCcw className="w-4 h-4 text-slate-500 shrink-0" />
-                  <span>Restore BTEB 2022 Defaults</span>
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowResetConfirm(true);
+                    }}
+                    className="w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4 text-slate-500 shrink-0" />
+                    <span>Restore BTEB 2022 Defaults</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -577,7 +583,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       )}
 
       {/* Reset Confirmation Dialog */}
-      {showResetConfirm && (
+      {showResetConfirm && isAdmin && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 no-print">
           <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl border border-slate-200">
             <div className="w-10 h-10 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mb-4">

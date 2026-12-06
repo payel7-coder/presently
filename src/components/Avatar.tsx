@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { isValidAvatarSource } from '../utils/userProfileLogic';
 
 interface AvatarProps {
   src?: string;
@@ -51,10 +52,13 @@ export const Avatar: React.FC<AvatarProps> = ({
   const [imgError, setImgError] = useState(false);
   const sizeClass = SIZE_CLASSES[size];
 
-  // Skip generic stock unsplash placeholders so clean initials render reliably without network dependency
-  const isStockPlaceholder = !src || src.includes('images.unsplash.com');
+  // Skip generic stock unsplash placeholders or unsafe/unvalidated image URIs so clean initials render reliably
+  const hasSafeSrc =
+    Boolean(src) &&
+    !src!.includes('images.unsplash.com') &&
+    isValidAvatarSource(src);
 
-  if (!isStockPlaceholder && !imgError) {
+  if (hasSafeSrc && !imgError) {
     return (
       <img
         src={src}

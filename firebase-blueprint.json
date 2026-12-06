@@ -5,22 +5,34 @@
       "description": "User account and role in the attendance system",
       "type": "object",
       "properties": {
-        "uid": { "type": "string", "description": "Auth UID" },
-        "name": { "type": "string", "description": "Full name" },
-        "email": { "type": "string", "description": "Email address" },
+        "id": { "type": "string", "description": "User document / Auth UID" },
+        "uid": { "type": "string", "description": "Legacy Auth UID alias" },
+        "name": { "type": "string", "description": "Full name", "maxLength": 120 },
+        "email": { "type": "string", "description": "Email address", "maxLength": 160 },
         "role": { "type": "string", "enum": ["admin", "teacher"], "description": "User role" },
-        "avatar": { "type": "string", "description": "Avatar image URL" },
-        "department": { "type": "string", "description": "Academic department" },
-        "employeeId": { "type": "string", "description": "Institutional faculty/admin ID" },
+        "avatar": { "type": "string", "description": "Safe https:// or raster base64 image avatar URL" },
+        "department": { "type": "string", "description": "Academic department", "maxLength": 120 },
+        "employeeId": { "type": "string", "description": "Institutional faculty/admin ID", "maxLength": 40 },
+        "title": { "type": "string", "description": "Academic designation", "maxLength": 120 },
         "dailyClassTarget": { "type": "number", "description": "Target total classes conducted per day by teacher" },
+        "phone": { "type": "string", "description": "Faculty contact number", "maxLength": 40 },
+        "qualification": { "type": "string", "description": "Academic qualification", "maxLength": 200 },
+        "specialization": { "type": "string", "description": "Area of specialization", "maxLength": 200 },
+        "officeRoom": { "type": "string", "description": "Office room", "maxLength": 100 },
+        "officeHours": { "type": "string", "description": "Office hours", "maxLength": 120 },
+        "joiningDate": { "type": "string", "description": "Joining date", "maxLength": 30 },
+        "bloodGroup": { "type": "string", "description": "Blood group", "maxLength": 10 },
+        "bio": { "type": "string", "description": "Short biography", "maxLength": 600 },
+        "profileUpdatedAt": { "type": "string", "description": "ISO timestamp of last profile update" },
         "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"], "description": "Administrator approval status for self-registered accounts" },
         "registeredAt": { "type": "string", "description": "ISO timestamp when registration was submitted" },
         "approvedAt": { "type": "string", "description": "ISO timestamp when administrator approved the account" },
         "approvedBy": { "type": "string", "description": "Email or name of administrator who approved the account" },
         "roleUpdatedAt": { "type": "string", "description": "ISO timestamp when the root user updated admin privileges" },
-        "roleUpdatedBy": { "type": "string", "description": "Email of the root user who updated admin privileges" }
+        "roleUpdatedBy": { "type": "string", "description": "Email of the root user who updated admin privileges" },
+        "firebaseAuthUid": { "type": "string", "description": "Linked Firebase Auth UID" }
       },
-      "required": ["uid", "name", "email", "role"]
+      "required": ["name", "email", "role"]
     },
     "Subject": {
       "title": "Subject",
@@ -343,6 +355,51 @@
         "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
       },
       "required": ["classTestId", "semester", "subjectId", "classId", "part", "studentId", "status", "fullMarks"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable role-scoped audit trail recording attendance, assessment, roster, form fill-up, and governance actions",
+      "type": "object",
+      "properties": {
+        "timestamp": { "type": "string", "description": "ISO 8601 timestamp when the action occurred", "maxLength": 64 },
+        "action": { "type": "string", "description": "Machine-readable action key", "maxLength": 80 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "attendance",
+            "coursework",
+            "class_test",
+            "mid_exam",
+            "continuous_assessment",
+            "form_fillup",
+            "student_roster",
+            "faculty_allocation",
+            "governance",
+            "account"
+          ],
+          "description": "Functional domain of the audited event"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "critical"],
+          "description": "Operational importance level"
+        },
+        "actorId": { "type": "string", "description": "User ID of the teacher or admin who performed the action", "maxLength": 128 },
+        "actorName": { "type": "string", "description": "Display name of the actor", "maxLength": 160 },
+        "actorEmail": { "type": "string", "description": "Email of the actor", "maxLength": 160 },
+        "actorRole": { "type": "string", "enum": ["admin", "teacher"], "description": "Role of the actor at the time of action" },
+        "summary": { "type": "string", "description": "Human-readable audit event description", "maxLength": 500 },
+        "targetType": { "type": "string", "description": "Target entity type", "maxLength": 64 },
+        "targetId": { "type": "string", "description": "Target entity ID", "maxLength": 160 },
+        "targetLabel": { "type": "string", "description": "Target entity human label", "maxLength": 180 },
+        "subjectId": { "type": "string", "description": "Related subject ID if applicable", "maxLength": 128 },
+        "subjectCode": { "type": "string", "description": "Related 5-digit BTEB subject code", "maxLength": 32 },
+        "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part scope when applicable" },
+        "classId": { "type": "string", "description": "Related class batch ID", "maxLength": 128 },
+        "semester": { "type": "string", "description": "Related semester label", "maxLength": 32 },
+        "metadata": { "type": "object", "description": "Structured key-value details for drill-down inspection" }
+      },
+      "required": ["timestamp", "action", "category", "severity", "actorId", "actorName", "actorRole", "summary"]
     }
   },
   "firestore": {
@@ -417,6 +474,10 @@
     "/classTestMarks/{markId}": {
       "schema": "StudentClassTestMark",
       "description": "Per-student Class Test attendance statuses and marks summed for Continuous Assessment"
+    },
+    "/auditLogs/{logId}": {
+      "schema": "AuditLog",
+      "description": "Append-only audit trail entries partitioned in UI by admin and teacher role scopes"
     }
   }
 }

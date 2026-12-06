@@ -16,6 +16,7 @@ import {
   resolveLetterGrade,
   round2,
 } from './gradingUtils';
+import { formatCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export const DEFAULT_CLASS_TEST_FULL_MARKS = 20;
 export const DEFAULT_CLASS_TEST_PASS_RATIO = 0.4;
@@ -595,8 +596,10 @@ export function exportClassTestMarksToCSV(params: {
   );
 
   const rows: string[] = [
-    `# Class Test Marksheet (${classTest.title})`,
-    `# Subject: ${subject.code} - ${subject.name} (${classTest.part.toUpperCase()}) | Semester: ${classGroup.semester} (${classGroup.name}) | Date: ${classTest.testDate} | Full Marks: ${classTest.fullMarks} | Pass Marks: ${classTest.passMarks}`,
+    sanitizeCsvCommentHeader(`# Class Test Marksheet (${classTest.title})`),
+    sanitizeCsvCommentHeader(
+      `# Subject: ${subject.code} - ${subject.name} (${classTest.part.toUpperCase()}) | Semester: ${classGroup.semester} (${classGroup.name}) | Date: ${classTest.testDate} | Full Marks: ${classTest.fullMarks} | Pass Marks: ${classTest.passMarks}`
+    ),
     'Roll No,Registration No,Student Name,Status,Marks Obtained,Full Marks,Percentage,Grade,Result,All CTs Sum,Remarks',
   ];
 
@@ -628,22 +631,21 @@ export function exportClassTestMarksToCSV(params: {
       agg && agg.hasRecordedMarks && agg.totalObtained !== null
         ? `${agg.totalObtained} / ${agg.totalFullMarks}`
         : '-';
-    const safeRemarks = (draft.remarks || '').replace(/"/g, '""');
 
     rows.push(
-      [
-        `"${stu.rollNumber}"`,
-        `"${stu.registrationNumber || '-'}"`,
-        `"${stu.name.replace(/"/g, '""')}"`,
-        `"${status.toUpperCase()}"`,
-        numeric === null ? '"-"' : numeric,
+      formatCsvRow([
+        stu.rollNumber,
+        stu.registrationNumber || '-',
+        stu.name,
+        status.toUpperCase(),
+        numeric === null ? '-' : numeric,
         classTest.fullMarks,
-        pct === null ? '"-"' : `"${pct.toFixed(1)}%"`,
-        `"${grade}"`,
-        `"${resultLabel}"`,
-        `"${sumLabel}"`,
-        `"${safeRemarks}"`,
-      ].join(',')
+        pct === null ? '-' : `${pct.toFixed(1)}%`,
+        grade,
+        resultLabel,
+        sumLabel,
+        draft.remarks || '',
+      ])
     );
   });
 

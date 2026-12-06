@@ -377,3 +377,38 @@ export interface StudentClassTestMark {
   updatedBy?: string;
 }
 
+export type AuditLogCategory =
+  | 'attendance'
+  | 'coursework'
+  | 'class_test'
+  | 'mid_exam'
+  | 'continuous_assessment'
+  | 'form_fillup'
+  | 'student_roster'
+  | 'faculty_allocation'
+  | 'governance'
+  | 'account';
+
+export type AuditLogSeverity = 'info' | 'warning' | 'critical';
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  category: AuditLogCategory;
+  severity: AuditLogSeverity;
+  actorId: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  summary: string;
+  targetType?: string;
+  targetId?: string;
+  targetLabel?: string;
+  subjectId?: string;
+  subjectCode?: string;
+  part?: SubjectPart;
+  classId?: string;
+  semester?: string;
+  metadata?: Record<string, string | number | boolean | null>;
+}

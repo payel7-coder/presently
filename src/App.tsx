@@ -18,6 +18,7 @@ import { StudentProfileView } from './components/StudentProfileView';
 import { UserProfileView } from './components/UserProfileView';
 import { ResetPasswordView } from './components/ResetPasswordView';
 import { StudentPerformanceDashboard } from './components/StudentPerformanceDashboard';
+import { AuditLogView } from './components/AuditLogView';
 import { extractResetRouteFromLocation } from './utils/passwordResetLogic';
 import { AssessmentType, SubjectPart } from './types/attendance';
 
@@ -260,6 +261,7 @@ function AttendanceApp() {
                 onViewStudentProfile={handleOpenStudentProfile}
               />
             )}
+            {activeTab === 'audit-log' && <AuditLogView />}
             {activeTab === 'student-profile' && activeProfileStudentId && (
               <StudentProfileView
                 studentId={activeProfileStudentId}
@@ -341,6 +343,7 @@ function AttendanceApp() {
                 onOpenBulkImport={() => handleOpenBulkImport()}
               />
             )}
+            {activeTab === 'audit-log' && <AuditLogView />}
           </>
         )}
       </main>

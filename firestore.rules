@@ -2,131 +2,901 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isAuthenticated() {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =====================================================================
+    // Common Identity, Role & Validation Primitives
+    // =====================================================================
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    // Allow read and write for the educational attendance system demo
-    match /users/{userId} {
-      allow read, write: if true;
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
     }
 
-    match /subjects/{subjectId} {
-      allow read, write: if true;
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Only accept verified root email claim when bootstrapping before user doc exists
+    function isVerifiedRootEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'payelahmed70@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasUserDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function callerDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApprovedAdminDoc() {
+      return hasUserDoc()
+        && callerDoc().role == 'admin'
+        && (!('approvalStatus' in callerDoc()) || callerDoc().approvalStatus == 'approved');
+    }
+
+    function isAdmin() {
+      return isVerifiedRootEmail() || isApprovedAdminDoc();
+    }
+
+    function isRootAdmin() {
+      return isVerifiedRootEmail()
+        || (isApprovedAdminDoc() && callerDoc().email == 'payelahmed70@gmail.com');
+    }
+
+    function isApprovedTeacher() {
+      return hasUserDoc()
+        && callerDoc().role == 'teacher'
+        && (!('approvalStatus' in callerDoc()) || callerDoc().approvalStatus == 'approved');
+    }
+
+    function isApprovedUser() {
+      return isAdmin() || isApprovedTeacher();
+    }
+
+    function isValidId(val) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 128
+        && val.matches('^[a-zA-Z0-9._:-]+$');
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNumRange(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptNullableNumRange(data, field, minVal, maxVal) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isSafeAvatar(val) {
+      return val is string
+        && val.size() <= 350000
+        && (
+          val == ''
+          || val.matches('^https://.*')
+          || val.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function partOf(data) {
+      return ('part' in data && data.part == 'practical') ? 'practical' : 'theory';
+    }
+
+    function isAssignedPartTeacher(subjectId, classId, part) {
+      return isApprovedTeacher()
+        && isValidId(subjectId)
+        && isValidId(classId)
+        && part in ['theory', 'practical']
+        && exists(/databases/$(database)/documents/assignments/$('bteb-asg-' + subjectId + '-' + classId + '-' + part))
+        && get(/databases/$(database)/documents/assignments/$('bteb-asg-' + subjectId + '-' + classId + '-' + part)).data.teacherId == request.auth.uid;
+    }
+
+    function isFormFillupCoordinator(classId) {
+      return isApprovedTeacher()
+        && isValidId(classId)
+        && exists(/databases/$(database)/documents/formFillupResponsibilities/$('ff-resp-' + classId))
+        && get(/databases/$(database)/documents/formFillupResponsibilities/$('ff-resp-' + classId)).data.teacherId == request.auth.uid;
+    }
+
+    // =====================================================================
+    // Entity Schema Validators
+    // =====================================================================
+    function isValidUserSchema(data, userId) {
+      return data.keys().hasAll(['name', 'email', 'role'])
+        && data.keys().hasOnly([
+          'id', 'uid', 'name', 'email', 'role', 'avatar', 'department', 'employeeId',
+          'title', 'dailyClassTarget', 'phone', 'qualification', 'specialization',
+          'officeRoom', 'officeHours', 'joiningDate', 'bloodGroup', 'bio',
+          'profileUpdatedAt', 'approvalStatus', 'registeredAt', 'approvedAt',
+          'approvedBy', 'roleUpdatedAt', 'roleUpdatedBy', 'firebaseAuthUid'
+        ])
+        && (!('id' in data) || data.id == userId)
+        && isNonEmptyStr(data.name, 120)
+        && isNonEmptyStr(data.email, 160)
+        && data.role in ['admin', 'teacher']
+        && (!('avatar' in data) || isSafeAvatar(data.avatar))
+        && isOptStr(data, 'uid', 128)
+        && isOptStr(data, 'department', 120)
+        && isOptStr(data, 'employeeId', 40)
+        && isOptStr(data, 'title', 120)
+        && isOptNumRange(data, 'dailyClassTarget', 1, 20)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'qualification', 200)
+        && isOptStr(data, 'specialization', 200)
+        && isOptStr(data, 'officeRoom', 100)
+        && isOptStr(data, 'officeHours', 120)
+        && isOptStr(data, 'joiningDate', 30)
+        && isOptStr(data, 'bloodGroup', 10)
+        && isOptStr(data, 'bio', 600)
+        && isOptStr(data, 'profileUpdatedAt', 64)
+        && (!('approvalStatus' in data) || data.approvalStatus in ['approved', 'pending', 'rejected'])
+        && isOptStr(data, 'registeredAt', 64)
+        && isOptStr(data, 'approvedAt', 64)
+        && isOptStr(data, 'approvedBy', 160)
+        && isOptStr(data, 'roleUpdatedAt', 64)
+        && isOptStr(data, 'roleUpdatedBy', 160)
+        && isOptStr(data, 'firebaseAuthUid', 128);
+    }
+
+    function isValidClassSchema(data, classId) {
+      return data.keys().hasAll(['name', 'section', 'semester'])
+        && data.keys().hasOnly([
+          'id', 'name', 'section', 'department', 'semester',
+          'academicYear', 'roomNumber', 'technology'
+        ])
+        && (!('id' in data) || data.id == classId)
+        && isNonEmptyStr(data.name, 120)
+        && isNonEmptyStr(data.section, 80)
+        && isNonEmptyStr(data.semester, 32)
+        && isOptStr(data, 'department', 120)
+        && isOptStr(data, 'academicYear', 32)
+        && isOptStr(data, 'roomNumber', 40)
+        && isOptStr(data, 'technology', 120);
+    }
+
+    function isValidSubjectSchema(data, subjectId) {
+      return data.keys().hasAll(['code', 'name', 'semester', 'curriculum'])
+        && data.keys().hasOnly([
+          'id', 'code', 'name', 'description', 'color', 'classId', 'credits',
+          'semester', 'curriculum', 'technology', 'theoryContinuousMax',
+          'practicalContinuousMax', 'theoryFinalMax', 'practicalFinalMax'
+        ])
+        && (!('id' in data) || data.id == subjectId)
+        && isNonEmptyStr(data.code, 32)
+        && isNonEmptyStr(data.name, 160)
+        && isNonEmptyStr(data.semester, 32)
+        && isNonEmptyStr(data.curriculum, 120)
+        && isOptStr(data, 'description', 600)
+        && isOptStr(data, 'color', 40)
+        && isOptStr(data, 'classId', 128)
+        && isOptNumRange(data, 'credits', 0, 20)
+        && isOptStr(data, 'technology', 120)
+        && isOptNumRange(data, 'theoryContinuousMax', 0, 500)
+        && isOptNumRange(data, 'practicalContinuousMax', 0, 500)
+        && isOptNumRange(data, 'theoryFinalMax', 0, 500)
+        && isOptNumRange(data, 'practicalFinalMax', 0, 500);
+    }
+
+    function isValidAssignmentSchema(data, assignmentId) {
+      return data.keys().hasAll(['subjectId', 'teacherId', 'classId', 'part'])
+        && data.keys().hasOnly([
+          'id', 'subjectId', 'teacherId', 'classId', 'part', 'academicYear', 'assignedAt'
+        ])
+        && (!('id' in data) || data.id == assignmentId)
+        && isValidId(data.subjectId)
+        && isValidId(data.teacherId)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && isOptStr(data, 'academicYear', 32)
+        && isOptStr(data, 'assignedAt', 64);
+    }
+
+    function isValidStudentSchema(data, studentId) {
+      return data.keys().hasAll(['rollNumber', 'name', 'classId', 'status'])
+        && data.keys().hasOnly([
+          'id', 'rollNumber', 'registrationNumber', 'name', 'email', 'gender',
+          'classId', 'semester', 'avatar', 'phone', 'parentContact', 'parentEmail',
+          'guardianName', 'fatherName', 'motherName', 'bloodGroup', 'dateOfBirth',
+          'session', 'shift', 'admissionYear', 'semesterHistory', 'presentAddress',
+          'permanentAddress', 'academicStanding', 'remarks', 'status'
+        ])
+        && (!('id' in data) || data.id == studentId)
+        && isNonEmptyStr(data.rollNumber, 40)
+        && isNonEmptyStr(data.name, 140)
+        && isValidId(data.classId)
+        && data.status in ['active', 'inactive']
+        && (!('gender' in data) || data.gender in ['Male', 'Female', 'Other'])
+        && (!('avatar' in data) || isSafeAvatar(data.avatar))
+        && isOptStr(data, 'registrationNumber', 64)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'semester', 32)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'parentContact', 40)
+        && isOptStr(data, 'parentEmail', 160)
+        && isOptStr(data, 'guardianName', 140)
+        && isOptStr(data, 'fatherName', 140)
+        && isOptStr(data, 'motherName', 140)
+        && isOptStr(data, 'bloodGroup', 16)
+        && isOptStr(data, 'dateOfBirth', 32)
+        && isOptStr(data, 'session', 32)
+        && isOptStr(data, 'shift', 40)
+        && isOptStr(data, 'admissionYear', 16)
+        && (!('semesterHistory' in data) || (data.semesterHistory is list && data.semesterHistory.size() <= 16))
+        && isOptStr(data, 'presentAddress', 300)
+        && isOptStr(data, 'permanentAddress', 300)
+        && isOptStr(data, 'academicStanding', 80)
+        && isOptStr(data, 'remarks', 500);
+    }
+
+    function isValidSessionSchema(data, sessionId) {
+      return data.keys().hasAll(['subjectId', 'classId', 'teacherId', 'date'])
+        && data.keys().hasOnly([
+          'id', 'subjectId', 'classId', 'teacherId', 'part', 'academicYear',
+          'date', 'timeSlot', 'topic', 'totalStudents', 'presentCount',
+          'absentCount', 'lateCount', 'excusedCount', 'createdAt',
+          'updatedAt', 'updatedBy', 'isSubmitted'
+        ])
+        && (!('id' in data) || data.id == sessionId)
+        && isValidId(data.subjectId)
+        && isValidId(data.classId)
+        && isValidId(data.teacherId)
+        && (!('part' in data) || data.part in ['theory', 'practical'])
+        && isNonEmptyStr(data.date, 32)
+        && isOptStr(data, 'academicYear', 32)
+        && isOptStr(data, 'timeSlot', 64)
+        && isOptStr(data, 'topic', 240)
+        && isOptNumRange(data, 'totalStudents', 0, 500)
+        && isOptNumRange(data, 'presentCount', 0, 500)
+        && isOptNumRange(data, 'absentCount', 0, 500)
+        && isOptNumRange(data, 'lateCount', 0, 500)
+        && isOptNumRange(data, 'excusedCount', 0, 500)
+        && isOptStr(data, 'createdAt', 64)
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160)
+        && isOptBool(data, 'isSubmitted');
+    }
+
+    function isValidAttendanceRecordSchema(data, recordId) {
+      return data.keys().hasAll(['sessionId', 'studentId', 'status'])
+        && data.keys().hasOnly([
+          'id', 'sessionId', 'studentId', 'status', 'remarks', 'markedAt', 'updatedAt'
+        ])
+        && (!('id' in data) || data.id == recordId)
+        && isValidId(data.sessionId)
+        && isValidId(data.studentId)
+        && data.status in ['present', 'absent', 'late', 'excused']
+        && isOptStr(data, 'remarks', 300)
+        && isOptStr(data, 'markedAt', 64)
+        && isOptStr(data, 'updatedAt', 64);
+    }
+
+    function isValidCourseworkSchema(data, courseworkId) {
+      return data.keys().hasAll([
+          'title', 'subjectId', 'classId', 'part', 'teacherId', 'assignedDate', 'dueDate', 'maxMarks'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'subjectId', 'classId', 'part',
+          'teacherId', 'assignedDate', 'dueDate', 'maxMarks', 'createdAt'
+        ])
+        && (!('id' in data) || data.id == courseworkId)
+        && isNonEmptyStr(data.title, 160)
+        && isOptStr(data, 'description', 1000)
+        && isValidId(data.subjectId)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && isValidId(data.teacherId)
+        && isNonEmptyStr(data.assignedDate, 32)
+        && isNonEmptyStr(data.dueDate, 32)
+        && data.maxMarks is number && data.maxMarks > 0 && data.maxMarks <= 1000
+        && isOptStr(data, 'createdAt', 64);
+    }
+
+    function isValidEvaluationSchema(data, evalId) {
+      return data.keys().hasAll(['courseworkId', 'studentId', 'subjectId', 'classId', 'part', 'status'])
+        && data.keys().hasOnly([
+          'id', 'courseworkId', 'studentId', 'subjectId', 'classId', 'part',
+          'status', 'marksObtained', 'submittedAt', 'feedback', 'evaluatedBy', 'evaluatedAt'
+        ])
+        && (!('id' in data) || data.id == evalId)
+        && isValidId(data.courseworkId)
+        && isValidId(data.studentId)
+        && isValidId(data.subjectId)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && data.status in ['pending', 'submitted', 'late', 'graded', 'missing']
+        && isOptNullableNumRange(data, 'marksObtained', 0, 1000)
+        && isOptStr(data, 'submittedAt', 64)
+        && isOptStr(data, 'feedback', 500)
+        && isOptStr(data, 'evaluatedBy', 160)
+        && isOptStr(data, 'evaluatedAt', 64);
+    }
+
+    function isValidFormFillupRespSchema(data, respId) {
+      return data.keys().hasAll(['semester', 'classId', 'teacherId'])
+        && data.keys().hasOnly([
+          'id', 'semester', 'classId', 'teacherId', 'academicYear', 'assignedAt', 'assignedBy'
+        ])
+        && (!('id' in data) || data.id == respId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.classId)
+        && isValidId(data.teacherId)
+        && isOptStr(data, 'academicYear', 32)
+        && isOptStr(data, 'assignedAt', 64)
+        && isOptStr(data, 'assignedBy', 160);
+    }
+
+    function isValidFeeConfigSchema(data, configId) {
+      return data.keys().hasAll([
+          'semester', 'classId', 'examFee', 'referredExamFeePerSubject',
+          'marksheetFeeRegular', 'marksheetFeeReferredPerSemester',
+          'centerFeeRegular', 'centerFeeReferredPerSemester',
+          'practicalFeePerSubject', 'questionFee', 'delayFee'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'classId', 'examFee', 'referredExamFeePerSubject',
+          'marksheetFeeRegular', 'marksheetFeeReferredPerSemester',
+          'centerFeeRegular', 'centerFeeReferredPerSemester',
+          'practicalFeePerSubject', 'questionFee', 'delayFee', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == configId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.classId)
+        && data.examFee is number && data.examFee >= 0 && data.examFee <= 100000
+        && data.referredExamFeePerSubject is number && data.referredExamFeePerSubject >= 0 && data.referredExamFeePerSubject <= 100000
+        && data.marksheetFeeRegular is number && data.marksheetFeeRegular >= 0 && data.marksheetFeeRegular <= 100000
+        && data.marksheetFeeReferredPerSemester is number && data.marksheetFeeReferredPerSemester >= 0 && data.marksheetFeeReferredPerSemester <= 100000
+        && data.centerFeeRegular is number && data.centerFeeRegular >= 0 && data.centerFeeRegular <= 100000
+        && data.centerFeeReferredPerSemester is number && data.centerFeeReferredPerSemester >= 0 && data.centerFeeReferredPerSemester <= 100000
+        && data.practicalFeePerSubject is number && data.practicalFeePerSubject >= 0 && data.practicalFeePerSubject <= 100000
+        && data.questionFee is number && data.questionFee >= 0 && data.questionFee <= 100000
+        && data.delayFee is number && data.delayFee >= 0 && data.delayFee <= 100000
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidFormFillupRecordSchema(data, recordId) {
+      return data.keys().hasAll([
+          'semester', 'classId', 'studentId', 'resultStatus', 'calculatedAmountTk', 'paymentStatus'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'classId', 'studentId', 'resultStatus',
+          'referredSubjectsCount', 'referredSemestersCount', 'practicalSubjectsCount',
+          'applyDelayFee', 'resultSummaryNote', 'calculatedAmountTk',
+          'paymentStatus', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == recordId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.classId)
+        && isValidId(data.studentId)
+        && data.resultStatus in ['regular', 'regular_with_referred', 'referred_only']
+        && isOptNumRange(data, 'referredSubjectsCount', 0, 50)
+        && isOptNumRange(data, 'referredSemestersCount', 0, 12)
+        && isOptNumRange(data, 'practicalSubjectsCount', 0, 30)
+        && isOptBool(data, 'applyDelayFee')
+        && isOptStr(data, 'resultSummaryNote', 200)
+        && data.calculatedAmountTk is number && data.calculatedAmountTk >= 0 && data.calculatedAmountTk <= 1000000
+        && data.paymentStatus in ['pending', 'verified', 'paid', 'submitted']
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidContinuousConfigSchema(data, configId) {
+      return data.keys().hasAll([
+          'semester', 'subjectId', 'subjectCode', 'assessmentType', 'maxContinuousMarks', 'components'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'subjectId', 'subjectCode', 'assessmentType',
+          'maxContinuousMarks', 'components', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == configId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.subjectId)
+        && isNonEmptyStr(data.subjectCode, 32)
+        && data.assessmentType in ['TC', 'PC']
+        && data.maxContinuousMarks is number && data.maxContinuousMarks > 0 && data.maxContinuousMarks <= 1000
+        && data.components is map
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidContinuousMarkSchema(data, markId) {
+      return data.keys().hasAll([
+          'semester', 'subjectId', 'classId', 'studentId', 'assessmentType',
+          'totalPercentage', 'finalMarks', 'maxContinuousMarks'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'studentId',
+          'assessmentType', 'attendanceScore', 'attendanceMax', 'assignmentsScore',
+          'assignmentsMax', 'classTestScore', 'classTestMax', 'midExamScore',
+          'midExamMax', 'projectScore', 'projectMax', 'totalPercentage',
+          'finalMarks', 'maxContinuousMarks', 'configSnapshot', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == markId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.subjectId)
+        && isOptStr(data, 'subjectCode', 32)
+        && isValidId(data.classId)
+        && isValidId(data.studentId)
+        && data.assessmentType in ['TC', 'PC']
+        && isOptNumRange(data, 'attendanceScore', 0, 1000)
+        && isOptNumRange(data, 'attendanceMax', 0, 1000)
+        && isOptNumRange(data, 'assignmentsScore', 0, 1000)
+        && isOptNumRange(data, 'assignmentsMax', 0, 1000)
+        && isOptNumRange(data, 'classTestScore', 0, 2000)
+        && isOptNumRange(data, 'classTestMax', 0, 2000)
+        && isOptNumRange(data, 'midExamScore', 0, 1000)
+        && isOptNumRange(data, 'midExamMax', 0, 1000)
+        && isOptNumRange(data, 'projectScore', 0, 1000)
+        && isOptNumRange(data, 'projectMax', 0, 1000)
+        && data.totalPercentage is number && data.totalPercentage >= 0 && data.totalPercentage <= 100.01
+        && data.maxContinuousMarks is number && data.maxContinuousMarks > 0 && data.maxContinuousMarks <= 1000
+        && data.finalMarks is number && data.finalMarks >= 0 && data.finalMarks <= data.maxContinuousMarks + 0.01
+        && (!('configSnapshot' in data) || data.configSnapshot is map)
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidMidExamConfigSchema(data, configId) {
+      return data.keys().hasAll([
+          'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'examTitle', 'examDate', 'fullMarks', 'passMarks'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'examTitle', 'examDate', 'fullMarks', 'passMarks', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == configId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.subjectId)
+        && isNonEmptyStr(data.subjectCode, 32)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && isNonEmptyStr(data.examTitle, 160)
+        && isNonEmptyStr(data.examDate, 32)
+        && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 1000
+        && data.passMarks is number && data.passMarks >= 0 && data.passMarks <= data.fullMarks
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidMidExamMarkSchema(data, markId) {
+      return data.keys().hasAll([
+          'semester', 'subjectId', 'classId', 'part', 'studentId', 'status', 'fullMarks'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'studentId', 'status', 'marksObtained', 'fullMarks', 'remarks',
+          'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == markId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.subjectId)
+        && isOptStr(data, 'subjectCode', 32)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && isValidId(data.studentId)
+        && data.status in ['present', 'absent', 'excused']
+        && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 1000
+        && isOptNullableNumRange(data, 'marksObtained', 0, data.fullMarks)
+        && (!(data.status == 'absent' && 'marksObtained' in data && data.marksObtained is number && data.marksObtained > 0))
+        && isOptStr(data, 'remarks', 300)
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidClassTestSchema(data, classTestId) {
+      return data.keys().hasAll([
+          'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'title', 'testDate', 'fullMarks', 'passMarks'
+        ])
+        && data.keys().hasOnly([
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'title', 'testDate', 'fullMarks', 'passMarks', 'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == classTestId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.subjectId)
+        && isNonEmptyStr(data.subjectCode, 32)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && isNonEmptyStr(data.title, 160)
+        && isNonEmptyStr(data.testDate, 32)
+        && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 500
+        && data.passMarks is number && data.passMarks >= 0 && data.passMarks <= data.fullMarks
+        && isOptStr(data, 'createdAt', 64)
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidClassTestMarkSchema(data, markId) {
+      return data.keys().hasAll([
+          'classTestId', 'semester', 'subjectId', 'classId', 'part',
+          'studentId', 'status', 'fullMarks'
+        ])
+        && data.keys().hasOnly([
+          'id', 'classTestId', 'semester', 'subjectId', 'subjectCode', 'classId',
+          'part', 'studentId', 'status', 'marksObtained', 'fullMarks', 'remarks',
+          'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == markId)
+        && isValidId(data.classTestId)
+        && isNonEmptyStr(data.semester, 32)
+        && isValidId(data.subjectId)
+        && isOptStr(data, 'subjectCode', 32)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && isValidId(data.studentId)
+        && data.status in ['present', 'absent', 'excused']
+        && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 500
+        && isOptNullableNumRange(data, 'marksObtained', 0, data.fullMarks)
+        && (!(data.status == 'absent' && 'marksObtained' in data && data.marksObtained is number && data.marksObtained > 0))
+        && isOptStr(data, 'remarks', 300)
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidAuditLogSchema(data, logId) {
+      return data.keys().hasAll([
+          'timestamp', 'action', 'category', 'severity', 'actorId',
+          'actorName', 'actorRole', 'summary'
+        ])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'action', 'category', 'severity', 'actorId',
+          'actorName', 'actorEmail', 'actorRole', 'summary', 'targetType',
+          'targetId', 'targetLabel', 'subjectId', 'subjectCode', 'part',
+          'classId', 'semester', 'metadata'
+        ])
+        && (!('id' in data) || data.id == logId)
+        && isNonEmptyStr(data.timestamp, 64)
+        && isNonEmptyStr(data.action, 80)
+        && data.category in [
+          'attendance', 'coursework', 'class_test', 'mid_exam',
+          'continuous_assessment', 'form_fillup', 'student_roster',
+          'faculty_allocation', 'governance', 'account'
+        ]
+        && data.severity in ['info', 'warning', 'critical']
+        && isValidId(data.actorId)
+        && isNonEmptyStr(data.actorName, 160)
+        && isOptStr(data, 'actorEmail', 160)
+        && data.actorRole in ['admin', 'teacher']
+        && isNonEmptyStr(data.summary, 500)
+        && isOptStr(data, 'targetType', 64)
+        && isOptStr(data, 'targetId', 160)
+        && isOptStr(data, 'targetLabel', 180)
+        && isOptStr(data, 'subjectId', 128)
+        && isOptStr(data, 'subjectCode', 32)
+        && (!('part' in data) || data.part in ['theory', 'practical'])
+        && isOptStr(data, 'classId', 128)
+        && isOptStr(data, 'semester', 32)
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 32));
+    }
+
+    // =====================================================================
+    // Collection Rules
+    // =====================================================================
+
+    match /users/{userId} {
+      // Strictly isolate personal user profiles: owners read self; admins read directory
+      allow get: if isAdmin() || isOwner(userId);
+      allow list: if isAdmin();
+
+      // Registration: self-creating users default strictly to pending teacher; only verified root email may bootstrap admin
+      allow create: if isValidId(userId)
+        && isValidUserSchema(incoming(), userId)
+        && (
+          (isVerifiedRootEmail() && isOwner(userId) && incoming().role in ['admin', 'teacher'] && incoming().approvalStatus == 'approved')
+          || (isRootAdmin() && incoming().role in ['admin', 'teacher'])
+          || (isAdmin() && incoming().role == 'teacher' && incoming().approvalStatus == 'approved')
+          || (
+            isOwner(userId)
+            && incoming().role == 'teacher'
+            && incoming().approvalStatus == 'pending'
+            && (!('approvedAt' in incoming()))
+            && (!('approvedBy' in incoming()))
+          )
+        );
+
+      // Updates: self-edits only non-privilege profile fields; admins govern non-root approvals; root governs roles
+      allow update: if isValidId(userId)
+        && isValidUserSchema(incoming(), userId)
+        && (
+          (
+            isRootAdmin()
+            && !(existing().email == 'payelahmed70@gmail.com' && incoming().role != 'admin')
+          )
+          || (
+            isVerifiedRootEmail()
+            && isOwner(userId)
+            && incoming().role == 'admin'
+            && incoming().approvalStatus == 'approved'
+          )
+          || (
+            isAdmin()
+            && existing().role != 'admin'
+            && existing().email != 'payelahmed70@gmail.com'
+            && incoming().role == 'teacher'
+            && incoming().email == existing().email
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'approvalStatus', 'approvedAt', 'approvedBy', 'name', 'department',
+              'employeeId', 'title', 'dailyClassTarget', 'firebaseAuthUid'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().approvalStatus == existing().approvalStatus
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'avatar', 'department', 'employeeId', 'title', 'dailyClassTarget',
+              'phone', 'qualification', 'specialization', 'officeRoom', 'officeHours',
+              'joiningDate', 'bloodGroup', 'bio', 'profileUpdatedAt', 'firebaseAuthUid'
+            ])
+          )
+        );
+
+      allow delete: if (isRootAdmin() && existing().email != 'payelahmed70@gmail.com')
+        || (isAdmin() && existing().role != 'admin' && existing().email != 'payelahmed70@gmail.com');
     }
 
     match /classes/{classId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create, update: if isAdmin() && isValidId(classId) && isValidClassSchema(incoming(), classId);
+      allow delete: if isAdmin();
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if isApprovedUser();
+      allow create, update: if isAdmin() && isValidId(subjectId) && isValidSubjectSchema(incoming(), subjectId);
+      allow delete: if isAdmin();
     }
 
     match /assignments/{assignmentId} {
-      allow read, write: if true;
+      allow get: if isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid);
+      allow list: if isAdmin() || (isApprovedTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create, update: if isAdmin() && isValidId(assignmentId) && isValidAssignmentSchema(incoming(), assignmentId);
+      allow delete: if isAdmin();
     }
 
     match /students/{studentId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create, update: if isAdmin() && isValidId(studentId) && isValidStudentSchema(incoming(), studentId);
+      allow delete: if isAdmin();
     }
 
     match /sessions/{sessionId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create: if isValidId(sessionId)
+        && isValidSessionSchema(incoming(), sessionId)
+        && (
+          isAdmin()
+          || (
+            incoming().teacherId == request.auth.uid
+            && isAssignedPartTeacher(incoming().subjectId, incoming().classId, partOf(incoming()))
+          )
+        );
+      allow update: if isValidId(sessionId)
+        && isValidSessionSchema(incoming(), sessionId)
+        && incoming().subjectId == existing().subjectId
+        && incoming().classId == existing().classId
+        && (
+          isAdmin()
+          || (
+            isAssignedPartTeacher(existing().subjectId, existing().classId, partOf(existing()))
+            && incoming().teacherId == existing().teacherId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'date', 'timeSlot', 'topic', 'totalStudents', 'presentCount', 'absentCount',
+              'lateCount', 'excusedCount', 'updatedAt', 'updatedBy', 'isSubmitted', 'academicYear'
+            ])
+          )
+        );
+      allow delete: if isAdmin();
     }
 
     match /records/{recordId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(recordId)
+        && isValidAttendanceRecordSchema(incoming(), recordId)
+        && existsAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId))
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(
+            getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.subjectId,
+            getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.classId,
+            partOf(getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data)
+          )
+        );
+      allow delete: if isAdmin()
+        || (
+          exists(/databases/$(database)/documents/sessions/$(existing().sessionId))
+          && isAssignedPartTeacher(
+            get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.subjectId,
+            get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.classId,
+            partOf(get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data)
+          )
+        );
     }
 
     match /courseworkAssignments/{courseworkId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create: if isValidId(courseworkId)
+        && isValidCourseworkSchema(incoming(), courseworkId)
+        && (
+          isAdmin()
+          || (
+            incoming().teacherId == request.auth.uid
+            && isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
+          )
+        );
+      allow update: if isValidId(courseworkId)
+        && isValidCourseworkSchema(incoming(), courseworkId)
+        && incoming().subjectId == existing().subjectId
+        && incoming().classId == existing().classId
+        && incoming().part == existing().part
+        && incoming().teacherId == existing().teacherId
+        && (
+          isAdmin()
+          || (
+            isApprovedTeacher()
+            && existing().teacherId == request.auth.uid
+            && isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
+          )
+        );
+      allow delete: if isAdmin()
+        || (
+          isApprovedTeacher()
+          && (
+            existing().teacherId == request.auth.uid
+            || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
+          )
+        );
     }
 
     match /studentEvaluations/{evaluationId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(evaluationId)
+        && isValidEvaluationSchema(incoming(), evaluationId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
+        );
+      allow delete: if isAdmin()
+        || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part);
     }
 
     match /formFillupResponsibilities/{respId} {
-      allow read, write: if true;
+      allow get: if isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid);
+      allow list: if isAdmin() || (isApprovedTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create, update: if isAdmin() && isValidId(respId) && isValidFormFillupRespSchema(incoming(), respId);
+      allow delete: if isAdmin();
     }
 
     match /formFillupFeeConfigs/{configId} {
-      allow read, write: if true;
+      allow read: if isApprovedUser();
+      allow create, update: if isAdmin() && isValidId(configId) && isValidFeeConfigSchema(incoming(), configId);
+      allow delete: if isAdmin();
     }
 
     match /formFillupRecords/{recordId} {
-      allow read, write: if true;
+      allow get: if isAdmin() || isFormFillupCoordinator(existing().classId);
+      allow list: if isAdmin() || isFormFillupCoordinator(resource.data.classId);
+      allow create: if isValidId(recordId)
+        && isValidFormFillupRecordSchema(incoming(), recordId)
+        && (isAdmin() || isFormFillupCoordinator(incoming().classId));
+      allow update: if isValidId(recordId)
+        && isValidFormFillupRecordSchema(incoming(), recordId)
+        && incoming().classId == existing().classId
+        && incoming().studentId == existing().studentId
+        && (isAdmin() || isFormFillupCoordinator(existing().classId));
+      allow delete: if isAdmin();
     }
 
     match /continuousAssessmentConfigs/{configId} {
-      allow read: if true;
-      allow write: if request.resource.data.semester is string
-        && request.resource.data.subjectId is string
-        && request.resource.data.assessmentType in ['TC', 'PC']
-        && request.resource.data.maxContinuousMarks is number
-        && request.resource.data.maxContinuousMarks > 0
-        && request.resource.data.components is map;
+      allow read: if isApprovedUser();
+      allow create, update: if isAdmin() && isValidId(configId) && isValidContinuousConfigSchema(incoming(), configId);
+      allow delete: if isAdmin();
     }
 
     match /continuousAssessmentMarks/{markId} {
-      allow read: if true;
-      allow write: if request.resource.data.semester is string
-        && request.resource.data.subjectId is string
-        && request.resource.data.studentId is string
-        && request.resource.data.assessmentType in ['TC', 'PC']
-        && request.resource.data.totalPercentage is number
-        && request.resource.data.finalMarks is number
-        && request.resource.data.maxContinuousMarks is number;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(markId)
+        && isValidContinuousMarkSchema(incoming(), markId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(
+            incoming().subjectId,
+            incoming().classId,
+            incoming().assessmentType == 'TC' ? 'theory' : 'practical'
+          )
+        );
+      allow delete: if isAdmin();
     }
 
     match /midExamConfigs/{configId} {
-      allow read: if true;
-      allow write: if request.resource.data.semester is string
-        && request.resource.data.subjectId is string
-        && request.resource.data.part in ['theory', 'practical']
-        && request.resource.data.examTitle is string
-        && request.resource.data.examDate is string
-        && request.resource.data.fullMarks is number
-        && request.resource.data.fullMarks > 0
-        && request.resource.data.passMarks is number
-        && request.resource.data.passMarks >= 0;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(configId)
+        && isValidMidExamConfigSchema(incoming(), configId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
+        );
+      allow delete: if isAdmin();
     }
 
     match /midExamMarks/{markId} {
-      allow read: if true;
-      allow write: if request.resource.data.semester is string
-        && request.resource.data.subjectId is string
-        && request.resource.data.studentId is string
-        && request.resource.data.part in ['theory', 'practical']
-        && request.resource.data.status in ['present', 'absent', 'excused']
-        && request.resource.data.fullMarks is number
-        && request.resource.data.fullMarks > 0;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(markId)
+        && isValidMidExamMarkSchema(incoming(), markId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
+        );
+      allow delete: if isAdmin();
     }
 
     match /classTests/{classTestId} {
-      allow read: if true;
-      allow write: if request.resource.data.semester is string
-        && request.resource.data.subjectId is string
-        && request.resource.data.part in ['theory', 'practical']
-        && request.resource.data.title is string
-        && request.resource.data.testDate is string
-        && request.resource.data.fullMarks is number
-        && request.resource.data.fullMarks > 0
-        && request.resource.data.passMarks is number
-        && request.resource.data.passMarks >= 0;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(classTestId)
+        && isValidClassTestSchema(incoming(), classTestId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
+        );
+      allow delete: if isAdmin()
+        || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part);
     }
 
     match /classTestMarks/{markId} {
-      allow read: if true;
-      allow write: if request.resource.data.classTestId is string
-        && request.resource.data.semester is string
-        && request.resource.data.subjectId is string
-        && request.resource.data.studentId is string
-        && request.resource.data.part in ['theory', 'practical']
-        && request.resource.data.status in ['present', 'absent', 'excused']
-        && request.resource.data.fullMarks is number
-        && request.resource.data.fullMarks > 0;
+      allow read: if isApprovedUser();
+      allow create, update: if isValidId(markId)
+        && isValidClassTestMarkSchema(incoming(), markId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
+        );
+      allow delete: if isAdmin()
+        || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part);
     }
 
-    match /{document=**} {
-      allow read, write: if true;
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() || (isApprovedTeacher() && existing().actorId == request.auth.uid);
+      allow list: if isAdmin() || (isApprovedTeacher() && resource.data.actorId == request.auth.uid);
+      allow create: if isApprovedUser()
+        && isValidId(logId)
+        && isValidAuditLogSchema(incoming(), logId)
+        && incoming().actorId == request.auth.uid
+        && (
+          (isAdmin() && incoming().actorRole == 'admin')
+          || (!isAdmin() && incoming().actorRole == 'teacher')
+        );
+      allow update, delete: if false;
     }
   }
 }

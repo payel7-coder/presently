@@ -8,6 +8,7 @@ import {
   SubjectPart,
   User,
 } from '../types/attendance';
+import { formatQuotedCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export interface CourseworkValidationResult {
   valid: boolean;
@@ -311,34 +312,36 @@ export function exportCourseworkEvaluationsToCSV(params: {
   });
 
   const rows: string[] = [];
-  rows.push(`# Assignment Evaluation Ledger: ${coursework.title}`);
+  rows.push(sanitizeCsvCommentHeader(`# Assignment Evaluation Ledger: ${coursework.title}`));
   rows.push(
-    `# Course: ${subject ? `${subject.code} - ${subject.name}` : coursework.subjectId} (${coursework.part.toUpperCase()}) | Due: ${coursework.dueDate} | Max Marks: ${coursework.maxMarks}`
+    sanitizeCsvCommentHeader(
+      `# Course: ${subject ? `${subject.code} - ${subject.name}` : coursework.subjectId} (${coursework.part.toUpperCase()}) | Due: ${coursework.dueDate} | Max Marks: ${coursework.maxMarks}`
+    )
   );
   rows.push('Roll Number,Student Name,Status,Marks Obtained,Max Marks,Percentage,Feedback,Evaluated At');
 
   classStudents.forEach(stu => {
     const ev = evalMap.get(stu.id);
     const status = ev?.status || 'pending';
-    const marks = typeof ev?.marksObtained === 'number' ? ev.marksObtained : '';
+    const marks = typeof ev?.marksObtained === 'number' ? ev.marksObtained : '-';
     const pct =
       typeof ev?.marksObtained === 'number' && coursework.maxMarks > 0
         ? `${((ev.marksObtained / coursework.maxMarks) * 100).toFixed(1)}%`
         : '-';
-    const feedback = (ev?.feedback || '').replace(/"/g, '""');
+    const feedback = ev?.feedback || '';
     const evaluatedAt = ev?.evaluatedAt ? ev.evaluatedAt.split('T')[0] : '-';
 
     rows.push(
-      [
-        `"${stu.rollNumber}"`,
-        `"${stu.name.replace(/"/g, '""')}"`,
-        `"${status.toUpperCase()}"`,
-        marks === '' ? '"-"' : marks,
+      formatQuotedCsvRow([
+        stu.rollNumber,
+        stu.name,
+        status.toUpperCase(),
+        marks,
         coursework.maxMarks,
-        `"${pct}"`,
-        `"${feedback}"`,
-        `"${evaluatedAt}"`,
-      ].join(',')
+        pct,
+        feedback,
+        evaluatedAt,
+      ])
     );
   });
 

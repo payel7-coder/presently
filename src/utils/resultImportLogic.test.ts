@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as XLSX from 'xlsx';
 import {
   buildResultTemplateRows,
   generateResultImportCSVTemplate,
@@ -8,6 +7,7 @@ import {
   interpretResultRowFields,
   parseFormFillupResultSpreadsheet,
 } from './resultImportLogic';
+import { write2DArrayToXlsx } from './xlsxSafeCodec';
 import { ClassGroup, FormFillupFeeConfig, Student } from '../types/attendance';
 
 const feeConfig: FormFillupFeeConfig = {
@@ -105,16 +105,13 @@ test('parseFormFillupResultSpreadsheet parses CSV with comment headers and calcu
 });
 
 test('parseFormFillupResultSpreadsheet parses Excel (.xlsx) buffer with banner row and BTEB GPA/Referred strings', () => {
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet([
+  const xlsxBuf = write2DArrayToXlsx('Results', [
     ['Bangladesh Technical Education Board - 4th Semester Results'],
     ['Roll', 'GPA / Result', 'Prac Sub', 'Delay'],
     [621001, '3.55', 4, 'No'],
     [621002, 'Referred (28531, 28541)', 3, 'Yes'],
     [621003, 'Referred Only', 1, 'No'],
   ]);
-  XLSX.utils.book_append_sheet(wb, ws, 'Results');
-  const xlsxBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 
   const result = parseFormFillupResultSpreadsheet({
     fileData: xlsxBuf,
@@ -176,4 +173,28 @@ test('interpretResultRowFields detects duplicate prevention & round-trips Excel/
   assert.equal(gpaParsed.resultStatus, 'regular');
   assert.equal(gpaParsed.resultSummaryNote, 'GPA 3.88');
   assert.equal(gpaParsed.practicalSubjectsCount, 2);
+});
+
+test('xlsxSafeCodec rejects legacy binary .xls payloads and CSV template neutralizes formula prefixes', () => {
+  const fakeLegacyXls = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  assert.throws(() => {
+    parseFormFillupResultSpreadsheet({
+      fileData: fakeLegacyXls,
+      classId: 'cls-4',
+      students: sampleStudents,
+      feeConfig,
+    });
+  }, /Legacy binary \.xls/i);
+
+  const injectedStudents: Student[] = [
+    {
+      ...sampleStudents[0],
+      name: '=HYPERLINK("http://evil.example","Click")',
+    },
+  ];
+  const safeCsv = generateResultImportCSVTemplate({
+    students: injectedStudents,
+    classId: 'cls-4',
+  });
+  assert.ok(safeCsv.includes("'=HYPERLINK"), 'Formula cell must be neutralized with leading apostrophe');
 });

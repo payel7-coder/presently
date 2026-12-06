@@ -17,6 +17,7 @@ import {
   round2,
 } from './gradingUtils';
 import { getBtebContinuousMarkDistribution } from './continuousAssessmentLogic';
+import { formatQuotedCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export const DEFAULT_MID_EXAM_FULL_MARKS = 30;
 export const DEFAULT_MID_EXAM_PASS_RATIO = 0.4;
@@ -416,8 +417,10 @@ export function exportMidExamMarksToCSV(params: {
   );
 
   const rows: string[] = [
-    `# Mid Examination Marksheet (${config.examTitle})`,
-    `# Subject: ${subject.code} - ${subject.name} (${config.part.toUpperCase()}) | Semester: ${classGroup.semester} (${classGroup.name}) | Date: ${config.examDate} | Full Marks: ${config.fullMarks} | Pass Marks: ${config.passMarks}`,
+    sanitizeCsvCommentHeader(`# Mid Examination Marksheet (${config.examTitle})`),
+    sanitizeCsvCommentHeader(
+      `# Subject: ${subject.code} - ${subject.name} (${config.part.toUpperCase()}) | Semester: ${classGroup.semester} (${classGroup.name}) | Date: ${config.examDate} | Full Marks: ${config.fullMarks} | Pass Marks: ${config.passMarks}`
+    ),
     'Roll No,Registration No,Student Name,Status,Marks Obtained,Full Marks,Percentage,Grade,Result,Remarks',
   ];
 
@@ -444,21 +447,20 @@ export function exportMidExamMarksToCSV(params: {
           : numeric >= config.passMarks
             ? 'PASS'
             : 'FAIL';
-    const safeRemarks = (draft.remarks || '').replace(/"/g, '""');
 
     rows.push(
-      [
-        `"${stu.rollNumber}"`,
-        `"${stu.registrationNumber || '-'}"`,
-        `"${stu.name.replace(/"/g, '""')}"`,
-        `"${status.toUpperCase()}"`,
-        numeric === null ? '"-"' : numeric,
+      formatQuotedCsvRow([
+        stu.rollNumber,
+        stu.registrationNumber || '-',
+        stu.name,
+        status.toUpperCase(),
+        numeric === null ? '-' : numeric,
         config.fullMarks,
-        pct === null ? '"-"' : `"${pct.toFixed(1)}%"`,
-        `"${grade}"`,
-        `"${resultLabel}"`,
-        `"${safeRemarks}"`,
-      ].join(',')
+        pct === null ? '-' : `${pct.toFixed(1)}%`,
+        grade,
+        resultLabel,
+        draft.remarks || '',
+      ])
     );
   });
 

@@ -108,13 +108,28 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage('CSV file exceeds maximum size limit of 5 MB.');
+      setParseResult(null);
+      return;
+    }
+
     setFileName(file.name);
+    setErrorMessage(null);
     const reader = new FileReader();
     reader.onload = event => {
-      const content = event.target?.result as string;
+      const content = event.target?.result;
+      if (typeof content !== 'string') {
+        setErrorMessage('Unable to read the selected CSV file.');
+        return;
+      }
       handleTextChange(content);
+    };
+    reader.onerror = () => {
+      setErrorMessage('Failed to read the selected CSV file.');
     };
     reader.readAsText(file);
   };
@@ -135,6 +150,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleConfirmImport = async () => {

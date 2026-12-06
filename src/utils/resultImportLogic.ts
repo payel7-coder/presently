@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import {
   ClassGroup,
   FormFillupFeeConfig,
@@ -7,11 +6,13 @@ import {
   FormFillupStudentRecord,
   Student,
 } from '../types/attendance';
+import { formatCsvRow, parseCsvTo2DArray } from './csvSafety';
 import {
   calculateStudentFormFillupFee,
   clampWholeCount,
   normalizeResultInput,
 } from './formFillupLogic';
+import { readXlsxTo2DArray, write2DArrayToXlsx } from './xlsxSafeCodec';
 
 export interface ImportedStudentResultRow {
   studentId: string;
@@ -196,36 +197,17 @@ export function interpretResultRowFields(params: {
 }
 
 /**
- * Extracts a 2D array from either an Excel Workbook buffer (.xlsx/.xls) or CSV text,
- * automatically locating the header row (skipping banner/comment rows like '# BTEB ...').
+ * Extracts a 2D array from either an Excel Workbook buffer (.xlsx) or CSV text,
+ * automatically skipping banner/comment rows like '# BTEB ...'.
  */
 export function extractRowsFromSpreadsheet(
   input: ArrayBuffer | Uint8Array | string
 ): unknown[][] {
-  let workbook: XLSX.WorkBook;
   if (typeof input === 'string') {
-    const cleanedLines = input
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/)
-      .filter(line => {
-        const trimmed = line.trim();
-        return trimmed.length > 0 && !trimmed.startsWith('#') && !trimmed.startsWith('"#');
-      });
-    if (cleanedLines.length === 0) return [];
-    workbook = XLSX.read(cleanedLines.join('\n'), { type: 'string' });
-  } else {
-    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-    workbook = XLSX.read(bytes, { type: 'array' });
+    return parseCsvTo2DArray(input, { maxRows: 2500, skipCommentLines: true });
   }
-
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return [];
-  const sheet = workbook.Sheets[firstSheetName];
-  return XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-  });
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  return readXlsxTo2DArray(bytes);
 }
 
 /**
@@ -510,14 +492,31 @@ export function buildResultTemplateRows(params: {
   });
 }
 
+const RESULT_TEMPLATE_HEADERS = [
+  'Roll Number',
+  'Student Name',
+  'Result Status',
+  'Referred Subjects',
+  'Referred Semesters',
+  'Practical Subjects',
+  'Delay Fee',
+  'Result Note',
+  'Payment Status',
+] as const;
+
 export function generateResultImportCSVTemplate(params: {
   students: Student[];
   classId: string;
   existingRecords?: FormFillupStudentRecord[];
 }): string {
   const rows = buildResultTemplateRows(params);
-  const sheet = XLSX.utils.json_to_sheet(rows);
-  return XLSX.utils.sheet_to_csv(sheet);
+  const lines = [
+    formatCsvRow([...RESULT_TEMPLATE_HEADERS]),
+    ...rows.map(row =>
+      formatCsvRow(RESULT_TEMPLATE_HEADERS.map(header => row[header] ?? ''))
+    ),
+  ];
+  return lines.join('\n');
 }
 
 export function generateResultImportExcelBuffer(params: {
@@ -530,9 +529,9 @@ export function generateResultImportExcelBuffer(params: {
     classId: params.classGroup.id,
     existingRecords: params.existingRecords,
   });
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, `${params.classGroup.semester} Sem Results`);
-  const rawOutput = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer | Uint8Array | number[];
-  return rawOutput instanceof Uint8Array ? rawOutput : new Uint8Array(rawOutput);
+  const aoa: unknown[][] = [
+    [...RESULT_TEMPLATE_HEADERS],
+    ...rows.map(row => RESULT_TEMPLATE_HEADERS.map(header => row[header] ?? '')),
+  ];
+  return write2DArrayToXlsx(`${params.classGroup.semester} Sem Results`, aoa);
 }

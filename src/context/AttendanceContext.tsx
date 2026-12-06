@@ -7,6 +7,9 @@ import {
   AttendanceRecord,
   AttendanceSession,
   AttendanceStatus,
+  AuditLogCategory,
+  AuditLogEntry,
+  AuditLogSeverity,
   ClassGroup,
   ClassTest,
   ClassTestAttendanceStatus,
@@ -108,20 +111,34 @@ import {
   validateClassTestInput,
   validateClassTestStudentScore,
 } from '../utils/classTestLogic';
+import {
+  buildAuditLogEntry,
+} from '../utils/auditLogLogic';
+import {
+  buildFirestoreErrorInfo,
+  OperationType,
+} from '../utils/firestoreErrors';
 import { db, auth } from '../firebase/config';
 import {
   collection,
   doc,
   setDoc,
+  getDoc,
   getDocs,
+  updateDoc,
   writeBatch,
   deleteDoc,
   onSnapshot,
+  query,
+  where,
+  orderBy,
+  limit,
 } from 'firebase/firestore';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
   onAuthStateChanged,
   signOut,
 } from 'firebase/auth';
@@ -164,6 +181,7 @@ interface AttendanceContextType {
   midExamMarks: StudentMidExamMark[];
   classTests: ClassTest[];
   classTestMarks: StudentClassTestMark[];
+  auditLogs: AuditLogEntry[];
 
   // Permissions & Auth
   isAuthenticated: boolean;
@@ -362,7 +380,7 @@ const DEMO_USER_IDS = new Set([
   'admin-principal',
 ]);
 
-const STATIC_SESSION_TOKEN = 'firebase-auth-session';
+const DEV_PREVIEW_TOKEN = 'dev-preview-session';
 
 const AttendanceContext = createContext<AttendanceContextType | undefined>(undefined);
 
@@ -377,22 +395,13 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (devPreviewDataRef.current) {
       return devPreviewDataRef.current.currentUser;
     }
-    try {
-      const saved = localStorage.getItem('presently_active_user');
-      return saved ? (JSON.parse(saved) as User) : null;
-    } catch {
-      return null;
-    }
+    return null;
   });
   const [accessToken, setAccessTokenState] = useState<string | null>(() => {
     if (devPreviewDataRef.current) {
-      return STATIC_SESSION_TOKEN;
+      return DEV_PREVIEW_TOKEN;
     }
-    try {
-      return localStorage.getItem('presently_active_user') ? STATIC_SESSION_TOKEN : null;
-    } catch {
-      return null;
-    }
+    return null;
   });
   const accessTokenRef = useRef<string | null>(accessToken);
   const isAuthTransitionRef = useRef(false);
@@ -439,9 +448,33 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [classTestMarks, setClassTestMarks] = useState<StudentClassTestMark[]>(
     () => devPreviewDataRef.current?.classTestMarks || []
   );
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(
+    () => devPreviewDataRef.current?.auditLogs || []
+  );
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
 
-  // Helper to initialize Firestore with BTEB 2022 classes & subjects only (no demo faculty/students)
+  const clearWorkspaceData = useCallback(() => {
+    setUsers([]);
+    setAssignments([]);
+    setStudents([]);
+    setSessions([]);
+    setRecords([]);
+    setCourseworkAssignments([]);
+    setStudentEvaluations([]);
+    setFormFillupResponsibilities([]);
+    setFormFillupFeeConfigs([]);
+    setFormFillupRecords([]);
+    setContinuousAssessmentConfigs([]);
+    setContinuousAssessmentMarks([]);
+    setMidExamConfigs([]);
+    setMidExamMarks([]);
+    setClassTests([]);
+    setClassTestMarks([]);
+    setAuditLogs([]);
+    setIsFirebaseLive(false);
+  }, []);
+
+  // Helper to initialize Firestore with BTEB 2022 classes & subjects only (admin-only)
   const seedInitialFirestore = async () => {
     try {
       const snap = await getDocs(collection(db, 'classes'));
@@ -464,9 +497,20 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   };
 
-  // Real-time Firestore Listeners (Firestore is the single source of truth, including empty states)
+  const listenerAuthUserId = currentUser?.id || null;
+  const listenerHasToken = Boolean(accessToken);
+  const listenerIsAdmin = Boolean(
+    currentUser && (currentUser.role === 'admin' || checkIsRootUser(currentUser))
+  );
+
+  // Real-time Firestore Listeners — strictly gated behind verified authentication and scoped by role
   useEffect(() => {
     if (isDevPreview) return;
+    if (!listenerAuthUserId || !listenerHasToken) {
+      clearWorkspaceData();
+      return;
+    }
+
     let unsubClasses: () => void;
     let unsubSubjects: () => void;
     let unsubAssignments: () => void;
@@ -478,198 +522,305 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let unsubEvaluations: () => void;
     let unsubFormResp: () => void;
     let unsubFormFeeConfigs: () => void;
-    let unsubFormRecords: () => void;
     let unsubAssessmentConfigs: () => void;
     let unsubAssessmentMarks: () => void;
     let unsubMidExamConfigs: () => void;
     let unsubMidExamMarks: () => void;
     let unsubClassTests: () => void;
     let unsubClassTestMarks: () => void;
+    let unsubAuditLogs: () => void;
 
     try {
-      // 1. Classes listener
-      unsubClasses = onSnapshot(collection(db, 'classes'), snapshot => {
-        if (!snapshot.empty) {
-          const list: ClassGroup[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setClasses(list);
-          setIsFirebaseLive(true);
-        } else {
-          seedInitialFirestore();
-        }
-      }, err => console.warn('Classes listener fallback:', err));
+      // 1. Classes listener (only Admins seed missing curriculum defaults)
+      unsubClasses = onSnapshot(
+        collection(db, 'classes'),
+        snapshot => {
+          if (!snapshot.empty) {
+            const list: ClassGroup[] = [];
+            snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+            setClasses(list);
+            setIsFirebaseLive(true);
+          } else if (listenerIsAdmin) {
+            seedInitialFirestore();
+          }
+        },
+        err => console.warn('Classes listener fallback:', err)
+      );
 
       // 2. Subjects listener (BTEB Curricula 2022)
-      unsubSubjects = onSnapshot(collection(db, 'subjects'), snapshot => {
-        if (!snapshot.empty) {
-          const list: Subject[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setSubjects(list);
-          setIsFirebaseLive(true);
-        }
-      }, err => console.warn('Subjects listener fallback:', err));
+      unsubSubjects = onSnapshot(
+        collection(db, 'subjects'),
+        snapshot => {
+          if (!snapshot.empty) {
+            const list: Subject[] = [];
+            snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+            setSubjects(list);
+            setIsFirebaseLive(true);
+          }
+        },
+        err => console.warn('Subjects listener fallback:', err)
+      );
 
-      // 3. Assignments listener
-      unsubAssignments = onSnapshot(collection(db, 'assignments'), snapshot => {
-        const list: SubjectAssignment[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      // 3. Assignments listener (Admins read all; teachers query only own assignments)
+      const assignmentsSource = listenerIsAdmin
+        ? collection(db, 'assignments')
+        : query(collection(db, 'assignments'), where('teacherId', '==', listenerAuthUserId));
+      unsubAssignments = onSnapshot(
+        assignmentsSource,
+        snapshot => {
+          const list: SubjectAssignment[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setAssignments(list);
-      }, err => console.warn('Assignments listener fallback:', err));
+          setAssignments(list);
+        },
+        err => console.warn('Assignments listener fallback:', err)
+      );
 
       // 4. Students listener
-      unsubStudents = onSnapshot(collection(db, 'students'), snapshot => {
-        const list: Student[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setStudents(list);
-      }, err => console.warn('Students listener fallback:', err));
+      unsubStudents = onSnapshot(
+        collection(db, 'students'),
+        snapshot => {
+          const list: Student[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setStudents(list);
+        },
+        err => console.warn('Students listener fallback:', err)
+      );
 
       // 5. Sessions listener
-      unsubSessions = onSnapshot(collection(db, 'sessions'), snapshot => {
-        const list: AttendanceSession[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setSessions(list);
-      }, err => console.warn('Sessions listener fallback:', err));
+      unsubSessions = onSnapshot(
+        collection(db, 'sessions'),
+        snapshot => {
+          const list: AttendanceSession[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setSessions(list);
+        },
+        err => console.warn('Sessions listener fallback:', err)
+      );
 
       // 6. Records listener
-      unsubRecords = onSnapshot(collection(db, 'records'), snapshot => {
-        const list: AttendanceRecord[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setRecords(list);
-      }, err => console.warn('Records listener fallback:', err));
+      unsubRecords = onSnapshot(
+        collection(db, 'records'),
+        snapshot => {
+          const list: AttendanceRecord[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setRecords(list);
+        },
+        err => console.warn('Records listener fallback:', err)
+      );
 
-      // 7. Users listener (no hardcoded demo teachers merged)
-      unsubUsers = onSnapshot(collection(db, 'users'), snapshot => {
-        const list: User[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setUsers(list);
-      }, err => console.warn('Users listener fallback:', err));
+      // 7. Users listener (Admins read directory; non-admins read only their own user document)
+      if (listenerIsAdmin) {
+        unsubUsers = onSnapshot(
+          collection(db, 'users'),
+          snapshot => {
+            const list: User[] = [];
+            snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+            setUsers(list);
+          },
+          err => console.warn('Users listener fallback:', err)
+        );
+      } else {
+        unsubUsers = onSnapshot(
+          doc(db, 'users', listenerAuthUserId),
+          snap => {
+            if (snap.exists()) {
+              setUsers([{ id: snap.id, ...(snap.data() as any) }]);
+            } else {
+              setUsers([]);
+            }
+          },
+          err => console.warn('Self user listener fallback:', err)
+        );
+      }
 
       // 8. Coursework assignments listener
-      unsubCoursework = onSnapshot(collection(db, 'courseworkAssignments'), snapshot => {
-        const list: CourseworkAssignment[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      unsubCoursework = onSnapshot(
+        collection(db, 'courseworkAssignments'),
+        snapshot => {
+          const list: CourseworkAssignment[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setCourseworkAssignments(list);
-      }, err => console.warn('Coursework listener fallback:', err));
+          setCourseworkAssignments(list);
+        },
+        err => console.warn('Coursework listener fallback:', err)
+      );
 
       // 9. Student evaluations listener
-      unsubEvaluations = onSnapshot(collection(db, 'studentEvaluations'), snapshot => {
-        const list: StudentAssignmentEvaluation[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      unsubEvaluations = onSnapshot(
+        collection(db, 'studentEvaluations'),
+        snapshot => {
+          const list: StudentAssignmentEvaluation[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setStudentEvaluations(list);
-      }, err => console.warn('Evaluations listener fallback:', err));
+          setStudentEvaluations(list);
+        },
+        err => console.warn('Evaluations listener fallback:', err)
+      );
 
-      // 10. Form Fill-up responsibilities listener
-      unsubFormResp = onSnapshot(collection(db, 'formFillupResponsibilities'), snapshot => {
-        const list: FormFillupResponsibility[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setFormFillupResponsibilities(list);
-      }, err => console.warn('Form fill-up responsibilities listener fallback:', err));
+      // 10. Form Fill-up responsibilities listener (Admins read all; teachers query only own duties)
+      const formRespSource = listenerIsAdmin
+        ? collection(db, 'formFillupResponsibilities')
+        : query(
+            collection(db, 'formFillupResponsibilities'),
+            where('teacherId', '==', listenerAuthUserId)
+          );
+      unsubFormResp = onSnapshot(
+        formRespSource,
+        snapshot => {
+          const list: FormFillupResponsibility[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setFormFillupResponsibilities(list);
+        },
+        err => console.warn('Form fill-up responsibilities listener fallback:', err)
+      );
 
       // 11. Form Fill-up fee configs listener
-      unsubFormFeeConfigs = onSnapshot(collection(db, 'formFillupFeeConfigs'), snapshot => {
-        const list: FormFillupFeeConfig[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setFormFillupFeeConfigs(list);
-      }, err => console.warn('Form fill-up fee configs listener fallback:', err));
+      unsubFormFeeConfigs = onSnapshot(
+        collection(db, 'formFillupFeeConfigs'),
+        snapshot => {
+          const list: FormFillupFeeConfig[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setFormFillupFeeConfigs(list);
+        },
+        err => console.warn('Form fill-up fee configs listener fallback:', err)
+      );
 
-      // 12. Form Fill-up student records listener
-      unsubFormRecords = onSnapshot(collection(db, 'formFillupRecords'), snapshot => {
-        const list: FormFillupStudentRecord[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setFormFillupRecords(list);
-      }, err => console.warn('Form fill-up records listener fallback:', err));
+      // 12. Continuous Assessment Configs listener
+      unsubAssessmentConfigs = onSnapshot(
+        collection(db, 'continuousAssessmentConfigs'),
+        snapshot => {
+          const list: ContinuousAssessmentConfig[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setContinuousAssessmentConfigs(list);
+        },
+        err => console.warn('Continuous assessment configs listener fallback:', err)
+      );
 
-      // 13. Continuous Assessment Configs listener
-      unsubAssessmentConfigs = onSnapshot(collection(db, 'continuousAssessmentConfigs'), snapshot => {
-        const list: ContinuousAssessmentConfig[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setContinuousAssessmentConfigs(list);
-      }, err => console.warn('Continuous assessment configs listener fallback:', err));
+      // 13. Continuous Assessment Marks listener
+      unsubAssessmentMarks = onSnapshot(
+        collection(db, 'continuousAssessmentMarks'),
+        snapshot => {
+          const list: StudentContinuousAssessmentMark[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setContinuousAssessmentMarks(list);
+        },
+        err => console.warn('Continuous assessment marks listener fallback:', err)
+      );
 
-      // 14. Continuous Assessment Marks listener
-      unsubAssessmentMarks = onSnapshot(collection(db, 'continuousAssessmentMarks'), snapshot => {
-        const list: StudentContinuousAssessmentMark[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setContinuousAssessmentMarks(list);
-      }, err => console.warn('Continuous assessment marks listener fallback:', err));
-
-      // 15. Mid Exam Configs listener
-      unsubMidExamConfigs = onSnapshot(collection(db, 'midExamConfigs'), snapshot => {
-        const list: MidExamConfig[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      // 14. Mid Exam Configs listener
+      unsubMidExamConfigs = onSnapshot(
+        collection(db, 'midExamConfigs'),
+        snapshot => {
+          const list: MidExamConfig[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setMidExamConfigs(list);
-      }, err => console.warn('Mid exam configs listener fallback:', err));
+          setMidExamConfigs(list);
+        },
+        err => console.warn('Mid exam configs listener fallback:', err)
+      );
 
-      // 16. Mid Exam Marks listener
-      unsubMidExamMarks = onSnapshot(collection(db, 'midExamMarks'), snapshot => {
-        const list: StudentMidExamMark[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      // 15. Mid Exam Marks listener
+      unsubMidExamMarks = onSnapshot(
+        collection(db, 'midExamMarks'),
+        snapshot => {
+          const list: StudentMidExamMark[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setMidExamMarks(list);
-      }, err => console.warn('Mid exam marks listener fallback:', err));
+          setMidExamMarks(list);
+        },
+        err => console.warn('Mid exam marks listener fallback:', err)
+      );
 
-      // 17. Class Tests listener
-      unsubClassTests = onSnapshot(collection(db, 'classTests'), snapshot => {
-        const list: ClassTest[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      // 16. Class Tests listener
+      unsubClassTests = onSnapshot(
+        collection(db, 'classTests'),
+        snapshot => {
+          const list: ClassTest[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setClassTests(list);
-      }, err => console.warn('Class tests listener fallback:', err));
+          setClassTests(list);
+        },
+        err => console.warn('Class tests listener fallback:', err)
+      );
 
-      // 18. Class Test Marks listener
-      unsubClassTestMarks = onSnapshot(collection(db, 'classTestMarks'), snapshot => {
-        const list: StudentClassTestMark[] = [];
-        snapshot.forEach(d => {
-          const data = d.data() as any;
-          list.push({
-            id: d.id,
-            ...data,
-            part: data.part === 'practical' ? 'practical' : 'theory',
+      // 17. Class Test Marks listener
+      unsubClassTestMarks = onSnapshot(
+        collection(db, 'classTestMarks'),
+        snapshot => {
+          const list: StudentClassTestMark[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+              part: data.part === 'practical' ? 'practical' : 'theory',
+            });
           });
-        });
-        setClassTestMarks(list);
-      }, err => console.warn('Class test marks listener fallback:', err));
+          setClassTestMarks(list);
+        },
+        err => console.warn('Class test marks listener fallback:', err)
+      );
 
+      // 18. Role-scoped Audit Logs listener (Admins read latest 250; teachers query strictly own actorId)
+      const auditQuery = listenerIsAdmin
+        ? query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(250))
+        : query(collection(db, 'auditLogs'), where('actorId', '==', listenerAuthUserId));
+      unsubAuditLogs = onSnapshot(
+        auditQuery,
+        snapshot => {
+          const list: AuditLogEntry[] = [];
+          snapshot.forEach(d => {
+            const data = d.data() as any;
+            list.push({
+              id: d.id,
+              ...data,
+            });
+          });
+          list.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+          setAuditLogs(list.slice(0, 250));
+        },
+        err => {
+          const info = buildFirestoreErrorInfo(err, OperationType.LIST, 'auditLogs');
+          console.warn('Audit logs listener fallback:', info);
+        }
+      );
     } catch (e) {
       console.error('Error mounting Firestore real-time listeners:', e);
     }
@@ -686,15 +837,62 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       unsubEvaluations?.();
       unsubFormResp?.();
       unsubFormFeeConfigs?.();
-      unsubFormRecords?.();
       unsubAssessmentConfigs?.();
       unsubAssessmentMarks?.();
       unsubMidExamConfigs?.();
       unsubMidExamMarks?.();
       unsubClassTests?.();
       unsubClassTestMarks?.();
+      unsubAuditLogs?.();
     };
-  }, []);
+  }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, clearWorkspaceData]);
+
+  // 19. Role-scoped Form Fill-up Student Records listener (Admins read all; teachers read only coordinated semesters)
+  const coordinatedClassKey = listenerIsAdmin
+    ? '__ADMIN__'
+    : Array.from(
+        new Set(
+          formFillupResponsibilities
+            .filter(r => r.teacherId === listenerAuthUserId)
+            .map(r => r.classId)
+            .filter(Boolean)
+        )
+      )
+        .sort()
+        .join('|');
+
+  useEffect(() => {
+    if (isDevPreview) return;
+    if (!listenerAuthUserId || !listenerHasToken) {
+      setFormFillupRecords([]);
+      return;
+    }
+    if (!listenerIsAdmin && !coordinatedClassKey) {
+      setFormFillupRecords([]);
+      return;
+    }
+
+    const coordinatedClassIds = coordinatedClassKey
+      .split('|')
+      .filter(Boolean)
+      .slice(0, 30);
+
+    const formRecordsSource = listenerIsAdmin
+      ? collection(db, 'formFillupRecords')
+      : query(collection(db, 'formFillupRecords'), where('classId', 'in', coordinatedClassIds));
+
+    const unsubFormRecords = onSnapshot(
+      formRecordsSource,
+      snapshot => {
+        const list: FormFillupStudentRecord[] = [];
+        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+        setFormFillupRecords(list);
+      },
+      err => console.warn('Form fill-up records listener fallback:', err)
+    );
+
+    return () => unsubFormRecords();
+  }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, coordinatedClassKey]);
 
   const setAccessToken = (token: string | null) => {
     accessTokenRef.current = token;
@@ -778,11 +976,6 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         title: syncedUser.title || currentUser.title,
       };
       setCurrentUserState(updatedSessionUser);
-      try {
-        localStorage.setItem('presently_active_user', JSON.stringify(updatedSessionUser));
-      } catch {
-        // Ignore storage restrictions
-      }
     }
   }, [users, currentUser]);
 
@@ -829,6 +1022,58 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return subjects.filter(s => s.semester === semester);
   };
 
+  const recordAuditLog = useCallback(
+    async (params: {
+      action: string;
+      category: AuditLogCategory;
+      severity?: AuditLogSeverity;
+      summary: string;
+      actor?: Pick<User, 'id' | 'name' | 'email' | 'role'> | null;
+      targetType?: string;
+      targetId?: string;
+      targetLabel?: string;
+      subjectId?: string;
+      subjectCode?: string;
+      part?: SubjectPart;
+      classId?: string;
+      semester?: string;
+      metadata?: Record<string, unknown>;
+    }) => {
+      const effectiveActor = params.actor || currentUser;
+      if (!effectiveActor) return;
+      const entry = buildAuditLogEntry({
+        action: params.action,
+        category: params.category,
+        severity: params.severity,
+        actor: effectiveActor,
+        summary: params.summary,
+        targetType: params.targetType,
+        targetId: params.targetId,
+        targetLabel: params.targetLabel,
+        subjectId: params.subjectId,
+        subjectCode: params.subjectCode,
+        part: params.part,
+        classId: params.classId,
+        semester: params.semester,
+        metadata: params.metadata,
+      });
+
+      setAuditLogs(prev => [entry, ...prev].slice(0, 300));
+
+      if (!isDevPreview) {
+        try {
+          const cleanLog: Record<string, unknown> = { ...entry };
+          Object.keys(cleanLog).forEach(k => cleanLog[k] === undefined && delete cleanLog[k]);
+          await setDoc(doc(db, 'auditLogs', entry.id), cleanLog);
+        } catch (err) {
+          const info = buildFirestoreErrorInfo(err, OperationType.CREATE, `auditLogs/${entry.id}`);
+          console.warn('Firestore audit log write skipped:', info);
+        }
+      }
+    },
+    [currentUser, isDevPreview]
+  );
+
   const setDailyClassTarget = async (target: number) => {
     const validTarget = Math.max(1, Math.min(20, Math.round(target || 1)));
     if (!currentUser) return;
@@ -839,17 +1084,34 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
 
     setCurrentUserState(updatedUser);
-    localStorage.setItem(`presently_daily_target_${currentUser.id}`, validTarget.toString());
+    try {
+      localStorage.setItem(`presently_daily_target_${currentUser.id}`, validTarget.toString());
+    } catch {
+      // Ignore storage restrictions
+    }
 
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updatedUser : u)));
 
-    try {
-      const cleanUser: any = { ...updatedUser };
-      Object.keys(cleanUser).forEach(k => cleanUser[k] === undefined && delete cleanUser[k]);
-      await setDoc(doc(db, 'users', currentUser.id), cleanUser, { merge: true });
-    } catch (e) {
-      console.warn('Syncing dailyClassTarget to Firestore:', e);
+    if (!isDevPreview) {
+      try {
+        await updateDoc(doc(db, 'users', currentUser.id), {
+          dailyClassTarget: validTarget,
+        });
+      } catch (e) {
+        console.warn('Syncing dailyClassTarget to Firestore:', e);
+      }
     }
+
+    await recordAuditLog({
+      action: 'account.daily_target_updated',
+      category: 'account',
+      severity: 'info',
+      summary: `Updated daily class target to ${validTarget} classes/day`,
+      targetType: 'user',
+      targetId: currentUser.id,
+      targetLabel: currentUser.name,
+      metadata: { dailyClassTarget: validTarget },
+    });
   };
 
   const updateCurrentUserProfile = async (input: UserProfileEditableInput): Promise<User> => {
@@ -866,21 +1128,63 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     setCurrentUserState(updatedUser);
     if (typeof updatedUser.dailyClassTarget === 'number') {
-      localStorage.setItem(
-        `presently_daily_target_${updatedUser.id}`,
-        updatedUser.dailyClassTarget.toString()
-      );
+      try {
+        localStorage.setItem(
+          `presently_daily_target_${updatedUser.id}`,
+          updatedUser.dailyClassTarget.toString()
+        );
+      } catch {
+        // Ignore storage restrictions
+      }
     }
     setUsers(prev => prev.map(u => (u.id === updatedUser.id ? updatedUser : u)));
 
-    try {
-      const cleanUser: any = { ...updatedUser };
-      Object.keys(cleanUser).forEach(k => cleanUser[k] === undefined && delete cleanUser[k]);
-      await setDoc(doc(db, 'users', updatedUser.id), cleanUser);
-    } catch (e) {
-      console.warn('Syncing updated user profile to Firestore:', e);
-      throw new Error('Profile saved locally, but Cloud Firestore sync failed. Please retry.');
+    if (!isDevPreview) {
+      try {
+        const editablePatch: Record<string, unknown> = {
+          name: updatedUser.name,
+          avatar: updatedUser.avatar || '',
+          department: updatedUser.department,
+          employeeId: updatedUser.employeeId,
+          dailyClassTarget: updatedUser.dailyClassTarget,
+          profileUpdatedAt: updatedUser.profileUpdatedAt,
+        };
+        const optionalProfileKeys = [
+          'title',
+          'phone',
+          'qualification',
+          'specialization',
+          'officeRoom',
+          'officeHours',
+          'joiningDate',
+          'bloodGroup',
+          'bio',
+          'firebaseAuthUid',
+        ] as const;
+        for (const key of optionalProfileKeys) {
+          const val = updatedUser[key];
+          if (val !== undefined) {
+            editablePatch[key] = val;
+          }
+        }
+        await updateDoc(doc(db, 'users', updatedUser.id), editablePatch);
+      } catch (e) {
+        console.warn('Syncing updated user profile to Firestore:', e);
+        throw new Error('Profile saved locally, but Cloud Firestore sync failed. Please retry.');
+      }
     }
+
+    await recordAuditLog({
+      action: 'account.profile_updated',
+      category: 'account',
+      severity: 'info',
+      actor: updatedUser,
+      summary: `Updated personal faculty profile (${updatedUser.name})`,
+      targetType: 'user',
+      targetId: updatedUser.id,
+      targetLabel: updatedUser.name,
+      metadata: { department: updatedUser.department, employeeId: updatedUser.employeeId },
+    });
 
     return updatedUser;
   };
@@ -900,7 +1204,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         name: 'Engr. Payel Ahmed',
         email: cleanEmail,
         role: 'admin',
-        avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
+        avatar: '',
         department: 'Polytechnic Administration & Academic Affairs',
         employeeId: 'BTEB-DIR-70',
         title: 'Root User & Academic Director',
@@ -912,7 +1216,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       name: cleanEmail.split('@')[0],
       email: cleanEmail,
       role,
-      avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
+      avatar: '',
       department: 'Computer Science & Technology',
       employeeId: `BTEB-TCH-${uid.slice(-4)}`,
       title: 'Instructor (Computer Technology)',
@@ -920,19 +1224,13 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   };
 
-  const findUserByEmailWithFirestore = async (cleanEmail: string): Promise<User | undefined> => {
-    const localMatch = users.find(u => u.email.toLowerCase() === cleanEmail);
-    if (localMatch) return localMatch;
+  const loadOwnUserDoc = async (uid: string): Promise<User | undefined> => {
     try {
-      const snap = await getDocs(collection(db, 'users'));
-      let remoteMatch: User | undefined;
-      snap.forEach(d => {
-        const data = d.data() as any;
-        if (typeof data.email === 'string' && data.email.toLowerCase() === cleanEmail) {
-          remoteMatch = { id: d.id, ...data };
-        }
-      });
-      return remoteMatch;
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (snap.exists()) {
+        return { id: snap.id, ...(snap.data() as any) };
+      }
+      return undefined;
     } catch {
       return undefined;
     }
@@ -947,6 +1245,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!fbUser || !fbUser.email) {
         setAccessToken(null);
         setCurrentUserState(null);
+        clearWorkspaceData();
         try {
           localStorage.removeItem('presently_active_user');
         } catch {
@@ -956,22 +1255,26 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       const cleanEmail = fbUser.email.trim().toLowerCase();
-      const matched = await findUserByEmailWithFirestore(cleanEmail);
+      const matched = await loadOwnUserDoc(fbUser.uid);
+      const isVerifiedPrimary = isPrimaryAdminEmail(cleanEmail) && fbUser.emailVerified;
+
       const profile: User = matched
         ? {
             ...matched,
+            id: fbUser.uid,
             firebaseAuthUid: fbUser.uid,
           }
         : {
             ...buildInstitutionalProfile(cleanEmail, fbUser.uid),
             firebaseAuthUid: fbUser.uid,
-            approvalStatus: isPrimaryAdminEmail(cleanEmail) ? 'approved' : 'pending',
+            approvalStatus: isVerifiedPrimary ? 'approved' : 'pending',
           };
 
       const access = evaluateLoginAccess(profile);
       if (!access.allowed) {
         setAccessToken(null);
         setCurrentUserState(null);
+        clearWorkspaceData();
         try {
           localStorage.removeItem('presently_active_user');
         } catch {
@@ -990,22 +1293,26 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       try {
         const idToken = await fbUser.getIdToken();
+        if (!idToken) {
+          throw new Error('Missing Firebase Auth ID token');
+        }
         setAccessToken(idToken);
+        setCurrentUserState(hydrated);
       } catch {
-        setAccessToken(STATIC_SESSION_TOKEN);
-      }
-      setCurrentUserState(hydrated);
-      try {
-        localStorage.setItem('presently_active_user', JSON.stringify(hydrated));
-      } catch {
-        // Ignore storage restrictions
+        setAccessToken(null);
+        setCurrentUserState(null);
+        clearWorkspaceData();
       }
     });
 
     return () => unsubAuth();
-  }, []);
+  }, [isDevPreview, clearWorkspaceData]);
 
-  const persistActiveFirebaseUser = async (profile: User, idToken: string): Promise<User> => {
+  const persistActiveFirebaseUser = async (
+    profile: User,
+    idToken: string,
+    existingDocExists: boolean
+  ): Promise<User> => {
     const customTarget = localStorage.getItem(`presently_daily_target_${profile.id}`);
     const hydrated = customTarget
       ? { ...profile, dailyClassTarget: parseInt(customTarget, 10) }
@@ -1015,20 +1322,28 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     setAccessToken(idToken);
     setCurrentUserState(hydrated);
-    try {
-      localStorage.setItem('presently_active_user', JSON.stringify(hydrated));
-    } catch {
-      // Ignore storage restrictions
-    }
-    setUsers(prev => [...prev.filter(u => u.email.toLowerCase() !== hydrated.email.toLowerCase()), hydrated]);
+    setUsers(prev => [
+      ...prev.filter(u => u.id !== hydrated.id && u.email.toLowerCase() !== hydrated.email.toLowerCase()),
+      hydrated,
+    ]);
 
     try {
-      const cleanUser: any = { ...hydrated };
-      Object.keys(cleanUser).forEach(k => cleanUser[k] === undefined && delete cleanUser[k]);
-      await Promise.race([
-        setDoc(doc(db, 'users', hydrated.id), cleanUser, { merge: true }),
-        new Promise<void>(resolve => setTimeout(resolve, 1500)),
-      ]);
+      if (existingDocExists) {
+        await Promise.race([
+          updateDoc(doc(db, 'users', hydrated.id), {
+            firebaseAuthUid: hydrated.firebaseAuthUid || hydrated.id,
+            dailyClassTarget: hydrated.dailyClassTarget ?? 4,
+          }),
+          new Promise<void>(resolve => setTimeout(resolve, 1500)),
+        ]);
+      } else {
+        const cleanUser: Record<string, unknown> = { ...hydrated };
+        Object.keys(cleanUser).forEach(k => cleanUser[k] === undefined && delete cleanUser[k]);
+        await Promise.race([
+          setDoc(doc(db, 'users', hydrated.id), cleanUser),
+          new Promise<void>(resolve => setTimeout(resolve, 1500)),
+        ]);
+      }
     } catch (err) {
       console.warn('Firestore user profile sync error:', err);
     }
@@ -1042,28 +1357,31 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       throw new Error(emailValidation.error || 'Please enter a valid email address.');
     }
     const cleanEmail = emailValidation.email;
-    const matched = await findUserByEmailWithFirestore(cleanEmail);
-
-    if (matched) {
-      const access = evaluateLoginAccess(matched);
-      if (!access.allowed) {
-        await signOut(auth).catch(() => {});
-        throw new Error(access.reason);
-      }
-    }
 
     isAuthTransitionRef.current = true;
     try {
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+      const matched = await loadOwnUserDoc(cred.user.uid);
+      const isPrimary = isPrimaryAdminEmail(cleanEmail);
+
+      if (!matched && isPrimary && !cred.user.emailVerified) {
+        await sendEmailVerification(cred.user).catch(() => {});
+        await signOut(auth).catch(() => {});
+        throw new Error(
+          `A verification email has been sent to ${cleanEmail}. Please verify your email address before activating Root Admin access.`
+        );
+      }
+
       const userProfile: User = matched
         ? {
             ...matched,
+            id: cred.user.uid,
             firebaseAuthUid: cred.user.uid,
           }
         : {
             ...buildInstitutionalProfile(cleanEmail, cred.user.uid),
             firebaseAuthUid: cred.user.uid,
-            approvalStatus: isPrimaryAdminEmail(cleanEmail) ? 'approved' : 'pending',
+            approvalStatus: isPrimary && cred.user.emailVerified ? 'approved' : 'pending',
           };
 
       const access = evaluateLoginAccess(userProfile);
@@ -1073,20 +1391,15 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       const idToken = await cred.user.getIdToken();
-      return await persistActiveFirebaseUser(userProfile, idToken);
+      return await persistActiveFirebaseUser(userProfile, idToken, Boolean(matched));
     } catch (firebaseErr: any) {
       if (
         firebaseErr?.message &&
         (firebaseErr.message.includes('pending administrator approval') ||
-          firebaseErr.message.includes('declined by the administrator'))
+          firebaseErr.message.includes('declined by the administrator') ||
+          firebaseErr.message.includes('verify your email address'))
       ) {
         throw firebaseErr;
-      }
-
-      if (firebaseErr?.code === 'auth/invalid-credential' && matched && !matched.firebaseAuthUid) {
-        throw new Error(
-          'Invalid email or password. If you have not created a Firebase password for this profile yet, switch to Register to set your password.'
-        );
       }
 
       throw new Error(mapFirebaseAuthError(firebaseErr?.code, firebaseErr?.message));
@@ -1111,76 +1424,51 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       throw new Error(complexity.errors[0] || 'Password does not meet security requirements.');
     }
 
-    const existing = await findUserByEmailWithFirestore(cleanEmail);
-    if (existing) {
-      const existingStatus = resolveUserApprovalStatus(existing);
-      if (existingStatus === 'pending') {
-        throw new Error(
-          'An account with this email is already registered and awaiting administrator approval.'
-        );
-      }
-      if (existingStatus === 'rejected') {
-        throw new Error(
-          'A previous registration request for this email was declined. Please contact an administrator.'
-        );
-      }
-      if (existing.firebaseAuthUid) {
-        throw new Error(
-          'An approved account with this email already exists. Please Sign In or use Forgot password?'
-        );
-      }
-    }
-
     const isPrimary = isPrimaryAdminEmail(cleanEmail);
-    const assignedRole: UserRole = resolveRegistrationRole(cleanEmail);
-    const approvalStatus = existing
-      ? resolveUserApprovalStatus(existing)
-      : isPrimary
-        ? 'approved'
-        : 'pending';
-    const registeredAt = existing?.registeredAt || new Date().toISOString();
+    const assignedRole: UserRole = isPrimary ? resolveRegistrationRole(cleanEmail) : 'teacher';
 
     isAuthTransitionRef.current = true;
     try {
       const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
-      const newUser: User = existing
-        ? {
-            ...existing,
-            name: name.trim() || existing.name,
-            role: isPrimary ? 'admin' : existing.role || 'teacher',
-            firebaseAuthUid: cred.user.uid,
-            approvalStatus,
-          }
-        : {
-            id: cred.user.uid,
-            firebaseAuthUid: cred.user.uid,
-            name: name.trim(),
-            email: cleanEmail,
-            role: assignedRole,
-            avatar: isPrimary
-              ? 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
-              : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-            department: isPrimary
-              ? 'Polytechnic Administration & Academic Affairs'
-              : 'Computer Science & Technology',
-            employeeId: isPrimary
-              ? 'BTEB-DIR-70'
-              : `BTEB-${Date.now().toString().slice(-4)}`,
-            title: isPrimary
-              ? 'Root User & Academic Director'
-              : 'Instructor (Computer Technology)',
-            dailyClassTarget: 4,
-            approvalStatus,
-            registeredAt,
-            ...(isPrimary ? { approvedAt: registeredAt, approvedBy: cleanEmail } : {}),
-          };
+      const registeredAt = new Date().toISOString();
 
-      setUsers(prev => [...prev.filter(u => u.email.toLowerCase() !== cleanEmail), newUser]);
+      if (isPrimary && !cred.user.emailVerified) {
+        await sendEmailVerification(cred.user).catch(() => {});
+        await signOut(auth).catch(() => {});
+        throw new Error(
+          `Account created for ${cleanEmail}. A verification link has been sent to your inbox — verify your email and sign in to activate Root Admin access.`
+        );
+      }
+
+      const approvalStatus = isPrimary && cred.user.emailVerified ? 'approved' : 'pending';
+
+      const newUser: User = {
+        id: cred.user.uid,
+        firebaseAuthUid: cred.user.uid,
+        name: name.trim(),
+        email: cleanEmail,
+        role: assignedRole,
+        avatar: '',
+        department: isPrimary
+          ? 'Polytechnic Administration & Academic Affairs'
+          : 'Computer Science & Technology',
+        employeeId: isPrimary
+          ? 'BTEB-DIR-70'
+          : `BTEB-${Date.now().toString().slice(-4)}`,
+        title: isPrimary
+          ? 'Root User & Academic Director'
+          : 'Instructor (Computer Technology)',
+        dailyClassTarget: 4,
+        approvalStatus,
+        registeredAt,
+        ...(approvalStatus === 'approved' ? { approvedAt: registeredAt, approvedBy: cleanEmail } : {}),
+      };
+
       try {
-        const cleanUser: any = { ...newUser };
+        const cleanUser: Record<string, unknown> = { ...newUser };
         Object.keys(cleanUser).forEach(k => cleanUser[k] === undefined && delete cleanUser[k]);
         await Promise.race([
-          setDoc(doc(db, 'users', newUser.id), cleanUser, { merge: true }),
+          setDoc(doc(db, 'users', newUser.id), cleanUser),
           new Promise<void>(resolve => setTimeout(resolve, 1500)),
         ]);
       } catch (err) {
@@ -1193,9 +1481,12 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       const idToken = await cred.user.getIdToken();
-      const hydrated = await persistActiveFirebaseUser(newUser, idToken);
+      const hydrated = await persistActiveFirebaseUser(newUser, idToken, true);
       return { user: hydrated, requiresApproval: false };
     } catch (firebaseErr: any) {
+      if (firebaseErr?.message?.includes('verify your email')) {
+        throw firebaseErr;
+      }
       throw new Error(mapFirebaseAuthError(firebaseErr?.code, firebaseErr?.message));
     } finally {
       isAuthTransitionRef.current = false;
@@ -1276,6 +1567,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const logout = async () => {
     setAccessToken(null);
     setCurrentUserState(null);
+    clearWorkspaceData();
     try {
       localStorage.removeItem('presently_active_user');
     } catch {
@@ -1311,7 +1603,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       name: cleanName,
       email: cleanEmail,
       role: 'teacher',
-      avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
+      avatar: '',
       department: teacherInput.department?.trim() || 'Computer Science & Technology',
       employeeId: teacherInput.employeeId?.trim() || `BTEB-TCH-${Date.now().toString().slice(-4)}`,
       title: teacherInput.title?.trim() || 'Instructor (Computer Technology)',
@@ -1335,6 +1627,17 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore addTeacher error:', e);
     }
+
+    await recordAuditLog({
+      action: 'faculty.teacher_added',
+      category: 'faculty_allocation',
+      severity: 'info',
+      summary: `Added faculty member ${newTeacher.name} (${newTeacher.email})`,
+      targetType: 'user',
+      targetId: newTeacher.id,
+      targetLabel: newTeacher.name,
+      metadata: { email: newTeacher.email, department: newTeacher.department },
+    });
 
     return newTeacher;
   };
@@ -1369,6 +1672,17 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore deleteTeacher error:', e);
     }
+
+    await recordAuditLog({
+      action: 'faculty.teacher_deleted',
+      category: 'faculty_allocation',
+      severity: 'critical',
+      summary: `Removed faculty account ${target?.name || teacherId} and ${teacherAssignments.length} subject allocation(s)`,
+      targetType: 'user',
+      targetId: teacherId,
+      targetLabel: target?.name || teacherId,
+      metadata: { removedAssignments: teacherAssignments.length, email: target?.email },
+    });
   };
 
   const setUserRole = async (userId: string, nextRole: UserRole): Promise<void> => {
@@ -1429,6 +1743,17 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore setUserRole error:', e);
     }
+
+    await recordAuditLog({
+      action: 'user.role_updated',
+      category: 'governance',
+      severity: 'critical',
+      summary: `Changed ${targetUser.name} (${targetUser.email}) role from ${targetUser.role} to ${nextRole}`,
+      targetType: 'user',
+      targetId: targetUser.id,
+      targetLabel: targetUser.name,
+      metadata: { previousRole: targetUser.role, nextRole, email: targetUser.email },
+    });
   };
 
   const approveUserRegistration = async (userId: string): Promise<void> => {
@@ -1467,6 +1792,17 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore approveUserRegistration error:', e);
     }
+
+    await recordAuditLog({
+      action: 'user.registration_approved',
+      category: 'governance',
+      severity: 'info',
+      summary: `Approved registration for ${target?.name || userId} as ${resolvedRole}`,
+      targetType: 'user',
+      targetId: userId,
+      targetLabel: target?.name || userId,
+      metadata: { email: target?.email, resolvedRole },
+    });
   };
 
   const rejectUserRegistration = async (userId: string, removeRecord = false): Promise<void> => {
@@ -1489,6 +1825,16 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       } catch (e) {
         console.warn('Firestore delete rejected user error:', e);
       }
+      await recordAuditLog({
+        action: 'user.registration_rejected',
+        category: 'governance',
+        severity: 'warning',
+        summary: `Declined and removed registration record for ${target?.name || userId}`,
+        targetType: 'user',
+        targetId: userId,
+        targetLabel: target?.name || userId,
+        metadata: { email: target?.email, removeRecord: true },
+      });
       return;
     }
 
@@ -1512,6 +1858,17 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore rejectUserRegistration error:', e);
     }
+
+    await recordAuditLog({
+      action: 'user.registration_rejected',
+      category: 'governance',
+      severity: 'warning',
+      summary: `Declined pending registration request for ${target?.name || userId}`,
+      targetType: 'user',
+      targetId: userId,
+      targetLabel: target?.name || userId,
+      metadata: { email: target?.email, removeRecord: false },
+    });
   };
 
   // Admin: Assign Subject Part (Theory or Practical) to Teacher — Theory & Practical are tracked separately (can share or use different teachers)
@@ -1521,6 +1878,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     classId: string,
     part: SubjectPart = 'theory'
   ) => {
+    if (!isAdmin) {
+      throw new Error('Access Denied: Only Administrators can assign subjects.');
+    }
     const validation = validateSubjectPartAssignment(assignments, subjectId, classId, part, teacherId);
     if (!validation.valid) {
       throw new Error(validation.error || 'Invalid subject part assignment.');
@@ -1558,18 +1918,63 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore assignment sync error:', e);
     }
+
+    const subj = subjects.find(s => s.id === subjectId);
+    const tch = users.find(u => u.id === teacherId);
+    const cls = classes.find(c => c.id === classId);
+    await recordAuditLog({
+      action: 'allocation.subject_assigned',
+      category: 'faculty_allocation',
+      severity: 'info',
+      summary: `Assigned ${subj?.code || subjectId} (${part}) to ${tch?.name || teacherId} for ${cls?.semester || ''} Semester`,
+      targetType: 'assignment',
+      targetId: newAsg.id,
+      targetLabel: `${subj?.code || subjectId} · ${part}`,
+      subjectId,
+      subjectCode: subj?.code,
+      part,
+      classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: { teacherId, teacherName: tch?.name },
+    });
   };
 
   const unassignSubject = async (assignmentId: string) => {
+    if (!isAdmin) {
+      throw new Error('Access Denied: Only Administrators can remove subject assignments.');
+    }
+    const targetAsg = assignments.find(a => a.id === assignmentId);
     setAssignments(prev => prev.filter(a => a.id !== assignmentId));
     try {
       await deleteDoc(doc(db, 'assignments', assignmentId));
     } catch (e) {
       console.warn('Firestore unassign sync error:', e);
     }
+    if (targetAsg) {
+      const subj = subjects.find(s => s.id === targetAsg.subjectId);
+      const tch = users.find(u => u.id === targetAsg.teacherId);
+      const cls = classes.find(c => c.id === targetAsg.classId);
+      await recordAuditLog({
+        action: 'allocation.subject_unassigned',
+        category: 'faculty_allocation',
+        severity: 'warning',
+        summary: `Unassigned ${subj?.code || targetAsg.subjectId} (${targetAsg.part}) from ${tch?.name || targetAsg.teacherId}`,
+        targetType: 'assignment',
+        targetId: assignmentId,
+        targetLabel: `${subj?.code || targetAsg.subjectId} · ${targetAsg.part}`,
+        subjectId: targetAsg.subjectId,
+        subjectCode: subj?.code,
+        part: targetAsg.part,
+        classId: targetAsg.classId,
+        semester: cls?.semester || subj?.semester,
+      });
+    }
   };
 
   const createSubject = async (newSub: Omit<Subject, 'id'>) => {
+    if (!isAdmin) {
+      throw new Error('Access Denied: Only Administrators can create curriculum subjects.');
+    }
     const subject: Subject = {
       ...newSub,
       id: `bteb-${newSub.code}`,
@@ -1584,6 +1989,22 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore subject write:', e);
     }
+
+    await recordAuditLog({
+      action: 'catalog.subject_created',
+      category: 'faculty_allocation',
+      severity: 'info',
+      summary: `Added curriculum subject ${subject.code} — ${subject.name} (${subject.semester} Semester)`,
+      targetType: 'subject',
+      targetId: subject.id,
+      targetLabel: `${subject.code} · ${subject.name}`,
+      subjectId: subject.id,
+      subjectCode: subject.code,
+      classId: subject.classId,
+      semester: subject.semester,
+      metadata: { credits: subject.credits },
+    });
+
     return subject;
   };
 
@@ -1608,7 +2029,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         session,
         admissionYear,
         status: 'active',
-        avatar: s.avatar || `https://images.unsplash.com/photo-${1500000000000 + (idx % 10) * 1000000}?w=150&auto=format&fit=crop&q=80`,
+        avatar: s.avatar || '',
       };
     });
 
@@ -1632,6 +2053,19 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore batch student import:', e);
     }
+
+    await recordAuditLog({
+      action: 'student.bulk_imported',
+      category: 'student_roster',
+      severity: 'warning',
+      summary: `Bulk imported ${createdList.length} student record(s) into ${targetClass?.semester || ''} Semester (${targetClass?.section || classId})`,
+      targetType: 'class',
+      targetId: classId,
+      targetLabel: targetClass ? `${targetClass.semester} Sem · ${targetClass.section}` : classId,
+      classId,
+      semester: targetClass?.semester,
+      metadata: { importedCount: createdList.length },
+    });
 
     return createdList.length;
   };
@@ -1665,6 +2099,20 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore add student:', e);
     }
+
+    await recordAuditLog({
+      action: 'student.enrolled',
+      category: 'student_roster',
+      severity: 'info',
+      summary: `Enrolled student ${newStudent.name} (Roll ${newStudent.rollNumber}) in ${newStudent.semester || ''} Semester`,
+      targetType: 'student',
+      targetId: newStudent.id,
+      targetLabel: `${newStudent.rollNumber} · ${newStudent.name}`,
+      classId: newStudent.classId,
+      semester: newStudent.semester,
+      metadata: { rollNumber: newStudent.rollNumber, session: newStudent.session },
+    });
+
     return newStudent;
   };
 
@@ -1689,6 +2137,19 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore update student:', e);
     }
+
+    await recordAuditLog({
+      action: 'student.profile_updated',
+      category: 'student_roster',
+      severity: 'info',
+      summary: `Updated student record for ${normalizedStu.name} (Roll ${normalizedStu.rollNumber})`,
+      targetType: 'student',
+      targetId: normalizedStu.id,
+      targetLabel: `${normalizedStu.rollNumber} · ${normalizedStu.name}`,
+      classId: normalizedStu.classId,
+      semester: normalizedStu.semester,
+      metadata: { status: normalizedStu.status },
+    });
   };
 
   const promoteStudents = async (
@@ -1738,6 +2199,19 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       console.warn('Firestore student promotion commit:', e);
     }
 
+    await recordAuditLog({
+      action: 'student.semester_promoted',
+      category: 'student_roster',
+      severity: 'warning',
+      summary: `Promoted ${plan.promotedStudents.length} student(s) from ${sourceClass.semester} to ${targetClass ? targetClass.semester : 'Graduated/Alumni'}`,
+      targetType: 'class',
+      targetId: targetClass?.id || sourceClass.id,
+      targetLabel: `${sourceClass.semester} → ${targetClass?.semester || 'Alumni'}`,
+      classId: targetClass?.id || sourceClass.id,
+      semester: targetClass?.semester || sourceClass.semester,
+      metadata: { promotedCount: plan.promotedStudents.length, sourceClassId },
+    });
+
     return plan;
   };
 
@@ -1745,12 +2219,25 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (!isAdmin) {
       throw new Error('Access Denied: Only Admin can delete students.');
     }
+    const targetStu = students.find(s => s.id === studentId);
     setStudents(prev => prev.filter(s => s.id !== studentId));
     try {
       await deleteDoc(doc(db, 'students', studentId));
     } catch (e) {
       console.warn(e);
     }
+
+    await recordAuditLog({
+      action: 'student.deleted',
+      category: 'student_roster',
+      severity: 'critical',
+      summary: `Deleted student profile ${targetStu ? `${targetStu.name} (Roll ${targetStu.rollNumber})` : studentId}`,
+      targetType: 'student',
+      targetId: studentId,
+      targetLabel: targetStu ? `${targetStu.rollNumber} · ${targetStu.name}` : studentId,
+      classId: targetStu?.classId,
+      semester: targetStu?.semester,
+    });
   };
 
   // Teacher / Admin: Create or Edit Roll Call Attendance Session
@@ -1876,6 +2363,31 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }
 
+    const subj = subjects.find(s => s.id === newSession.subjectId);
+    const cls = classes.find(c => c.id === newSession.classId);
+    await recordAuditLog({
+      action: existingSession ? 'attendance.session_updated' : 'attendance.session_recorded',
+      category: 'attendance',
+      severity: existingSession ? 'warning' : 'info',
+      summary: `${existingSession ? 'Updated' : 'Recorded'} ${resolvedPart === 'practical' ? 'Practical' : 'Theory'} roll call for ${subj?.code || newSession.subjectId} on ${newSession.date} (${newSession.presentCount}P/${newSession.absentCount}A/${newSession.lateCount}L)`,
+      targetType: 'session',
+      targetId: newSession.id,
+      targetLabel: `${subj?.code || newSession.subjectId} · ${newSession.date}`,
+      subjectId: newSession.subjectId,
+      subjectCode: subj?.code,
+      part: resolvedPart,
+      classId: newSession.classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: {
+        date: newSession.date,
+        presentCount: newSession.presentCount,
+        absentCount: newSession.absentCount,
+        lateCount: newSession.lateCount,
+        excusedCount: newSession.excusedCount,
+        totalStudents: newSession.totalStudents,
+      },
+    });
+
     return newSession;
   };
 
@@ -1935,6 +2447,25 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         console.warn('Firestore single record attendance update:', e);
       }
     }
+
+    const subj = subjects.find(s => s.id === targetSession.subjectId);
+    const cls = classes.find(c => c.id === targetSession.classId);
+    const stu = students.find(s => s.id === studentId);
+    await recordAuditLog({
+      action: 'attendance.record_edited',
+      category: 'attendance',
+      severity: 'warning',
+      summary: `Edited ${stu?.name || studentId} attendance to "${status}" in ${subj?.code || targetSession.subjectId} (${targetSession.date})`,
+      targetType: 'attendance_record',
+      targetId: updatedRecord.id,
+      targetLabel: stu ? `${stu.rollNumber} · ${stu.name}` : studentId,
+      subjectId: targetSession.subjectId,
+      subjectCode: subj?.code,
+      part: targetSession.part || 'theory',
+      classId: targetSession.classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: { sessionDate: targetSession.date, newStatus: status, remarks: remarks || '' },
+    });
 
     return updatedSession;
   };
@@ -2009,6 +2540,24 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       console.warn('Firestore createCourseworkAssignment sync:', e);
     }
 
+    const subj = subjects.find(s => s.id === newCoursework.subjectId);
+    const cls = classes.find(c => c.id === newCoursework.classId);
+    await recordAuditLog({
+      action: 'coursework.assignment_created',
+      category: 'coursework',
+      severity: 'info',
+      summary: `Created assignment "${newCoursework.title}" for ${subj?.code || newCoursework.subjectId} (${newCoursework.part}, max ${newCoursework.maxMarks})`,
+      targetType: 'coursework',
+      targetId: newCoursework.id,
+      targetLabel: newCoursework.title,
+      subjectId: newCoursework.subjectId,
+      subjectCode: subj?.code,
+      part: newCoursework.part,
+      classId: newCoursework.classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: { dueDate: newCoursework.dueDate, maxMarks: newCoursework.maxMarks },
+    });
+
     return newCoursework;
   };
 
@@ -2048,6 +2597,24 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore deleteCourseworkAssignment sync:', e);
     }
+
+    const subj = subjects.find(s => s.id === target.subjectId);
+    const cls = classes.find(c => c.id === target.classId);
+    await recordAuditLog({
+      action: 'coursework.assignment_deleted',
+      category: 'coursework',
+      severity: 'warning',
+      summary: `Deleted assignment "${target.title}" and ${matchingEvaluations.length} student evaluation(s)`,
+      targetType: 'coursework',
+      targetId: courseworkId,
+      targetLabel: target.title,
+      subjectId: target.subjectId,
+      subjectCode: subj?.code,
+      part: target.part,
+      classId: target.classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: { removedEvaluations: matchingEvaluations.length },
+    });
   };
 
   const saveStudentEvaluations = async (
@@ -2145,6 +2712,24 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore saveStudentEvaluations sync:', e);
     }
+
+    const subj = subjects.find(s => s.id === coursework.subjectId);
+    const cls = classes.find(c => c.id === coursework.classId);
+    await recordAuditLog({
+      action: 'coursework.evaluations_saved',
+      category: 'coursework',
+      severity: 'info',
+      summary: `Graded/updated ${updatedEvaluations.length} student submission(s) for "${coursework.title}"`,
+      targetType: 'coursework',
+      targetId: coursework.id,
+      targetLabel: coursework.title,
+      subjectId: coursework.subjectId,
+      subjectCode: subj?.code,
+      part: coursework.part,
+      classId: coursework.classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: { updatedCount: updatedEvaluations.length, maxMarks: coursework.maxMarks },
+    });
   };
 
   // Form Fill-up Coordinator & Fee Calculation actions
@@ -2188,6 +2773,20 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore assignFormFillupCoordinator sync:', e);
     }
+
+    const tch = users.find(u => u.id === teacherId);
+    await recordAuditLog({
+      action: 'form_fillup.coordinator_assigned',
+      category: 'faculty_allocation',
+      severity: 'info',
+      summary: `Assigned ${tch?.name || teacherId} as Form Fill-up Coordinator for ${semester} Semester`,
+      targetType: 'form_fillup_responsibility',
+      targetId: newResp.id,
+      targetLabel: `${semester} Semester · ${tch?.name || teacherId}`,
+      classId,
+      semester,
+      metadata: { teacherId, teacherName: tch?.name },
+    });
   };
 
   const unassignFormFillupCoordinator = async (responsibilityId: string): Promise<void> => {
@@ -2195,11 +2794,27 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       throw new Error('Access Denied: Only Administrator can remove form fill-up coordinator allocation.');
     }
 
+    const targetResp = formFillupResponsibilities.find(r => r.id === responsibilityId);
     setFormFillupResponsibilities(prev => prev.filter(r => r.id !== responsibilityId));
     try {
       await deleteDoc(doc(db, 'formFillupResponsibilities', responsibilityId));
     } catch (e) {
       console.warn('Firestore unassignFormFillupCoordinator sync:', e);
+    }
+
+    if (targetResp) {
+      const tch = users.find(u => u.id === targetResp.teacherId);
+      await recordAuditLog({
+        action: 'form_fillup.coordinator_removed',
+        category: 'faculty_allocation',
+        severity: 'warning',
+        summary: `Removed ${tch?.name || targetResp.teacherId} from ${targetResp.semester} Semester Form Fill-up coordination`,
+        targetType: 'form_fillup_responsibility',
+        targetId: responsibilityId,
+        targetLabel: `${targetResp.semester} Semester Coordinator`,
+        classId: targetResp.classId,
+        semester: targetResp.semester,
+      });
     }
   };
 
@@ -2286,6 +2901,23 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       console.warn('Firestore saveFormFillupFeeConfig sync:', e);
     }
 
+    await recordAuditLog({
+      action: 'form_fillup.fee_config_saved',
+      category: 'form_fillup',
+      severity: 'warning',
+      summary: `Updated ${savedConfig.semester} Semester Form Fill-up fee schedule (Exam ৳${savedConfig.examFee}, Delay ৳${savedConfig.delayFee})`,
+      targetType: 'form_fillup_fee_config',
+      targetId: savedConfig.id,
+      targetLabel: `${savedConfig.semester} Semester Fee Schedule`,
+      classId: savedConfig.classId,
+      semester: savedConfig.semester,
+      metadata: {
+        examFee: savedConfig.examFee,
+        delayFee: savedConfig.delayFee,
+        recalculatedRecords: classRecordsToRecalculate.length,
+      },
+    });
+
     return savedConfig;
   };
 
@@ -2368,6 +3000,19 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (e) {
       console.warn('Firestore saveFormFillupRecords sync:', e);
     }
+
+    await recordAuditLog({
+      action: 'form_fillup.records_saved',
+      category: 'form_fillup',
+      severity: 'info',
+      summary: `Saved Form Fill-up eligibility & payment records for ${updatedRecords.length} student(s) in ${semester} Semester`,
+      targetType: 'form_fillup_ledger',
+      targetId: classId,
+      targetLabel: `${semester} Semester Ledger`,
+      classId,
+      semester,
+      metadata: { updatedCount: updatedRecords.length },
+    });
   };
 
   // Continuous Assessment Configuration & Student Marks actions
@@ -2428,6 +3073,26 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         console.warn('Firestore saveContinuousAssessmentConfig sync:', e);
       }
     }
+
+    const subj = subjects.find(s => s.id === input.subjectId);
+    await recordAuditLog({
+      action: 'continuous_assessment.config_saved',
+      category: 'continuous_assessment',
+      severity: 'warning',
+      summary: `Configured ${input.assessmentType} weights & max ${input.maxContinuousMarks} marks for ${input.subjectCode} (${input.semester} Semester)`,
+      targetType: 'continuous_assessment_config',
+      targetId: configId,
+      targetLabel: `${input.subjectCode} · ${input.assessmentType}`,
+      subjectId: input.subjectId,
+      subjectCode: input.subjectCode,
+      part: input.assessmentType === 'PC' ? 'practical' : 'theory',
+      classId: subj?.classId,
+      semester: input.semester,
+      metadata: {
+        assessmentType: input.assessmentType,
+        maxContinuousMarks: savedConfig.maxContinuousMarks,
+      },
+    });
 
     return savedConfig;
   };
@@ -2615,6 +3280,26 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }
 
+    await recordAuditLog({
+      action: 'continuous_assessment.marks_saved',
+      category: 'continuous_assessment',
+      severity: 'info',
+      summary: `Saved ${params.assessmentType} continuous assessment marks for ${savedMarks.length} student(s) in ${subject.code} (${params.semester} Semester)`,
+      targetType: 'continuous_assessment_marks',
+      targetId: configId,
+      targetLabel: `${subject.code} · ${params.assessmentType}`,
+      subjectId: params.subjectId,
+      subjectCode: subject.code,
+      part: matchingPart,
+      classId: params.classId,
+      semester: params.semester,
+      metadata: {
+        studentsSaved: savedMarks.length,
+        assessmentType: params.assessmentType,
+        maxContinuousMarks: activeConfig.maxContinuousMarks,
+      },
+    });
+
     return savedMarks;
   };
 
@@ -2681,6 +3366,26 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         console.warn('Firestore saveMidExamConfig sync:', e);
       }
     }
+
+    await recordAuditLog({
+      action: 'mid_exam.config_saved',
+      category: 'mid_exam',
+      severity: 'info',
+      summary: `Configured Mid Exam "${savedConfig.examTitle}" for ${savedConfig.subjectCode} (${savedConfig.part}, Full Marks ${savedConfig.fullMarks})`,
+      targetType: 'mid_exam_config',
+      targetId: configId,
+      targetLabel: `${savedConfig.subjectCode} · ${savedConfig.examTitle}`,
+      subjectId: savedConfig.subjectId,
+      subjectCode: savedConfig.subjectCode,
+      part: savedConfig.part,
+      classId: savedConfig.classId,
+      semester: savedConfig.semester,
+      metadata: {
+        examDate: savedConfig.examDate,
+        fullMarks: savedConfig.fullMarks,
+        passMarks: savedConfig.passMarks,
+      },
+    });
 
     return savedConfig;
   };
@@ -2800,6 +3505,22 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }
 
+    await recordAuditLog({
+      action: 'mid_exam.marks_saved',
+      category: 'mid_exam',
+      severity: 'info',
+      summary: `Saved ${params.part} Mid Exam marks for ${savedMarks.length} student(s) in ${subject.code} (Full Marks ${activeConfig.fullMarks})`,
+      targetType: 'mid_exam_marks',
+      targetId: configId,
+      targetLabel: `${subject.code} · ${params.part} Mid Exam`,
+      subjectId: params.subjectId,
+      subjectCode: subject.code,
+      part: params.part,
+      classId: params.classId,
+      semester: params.semester,
+      metadata: { studentsSaved: savedMarks.length, fullMarks: activeConfig.fullMarks },
+    });
+
     return savedMarks;
   };
 
@@ -2875,6 +3596,22 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }
 
+    await recordAuditLog({
+      action: existing ? 'class_test.updated' : 'class_test.created',
+      category: 'class_test',
+      severity: 'info',
+      summary: `${existing ? 'Updated' : 'Created'} Class Test "${savedTest.title}" for ${savedTest.subjectCode} (${savedTest.part}, Max ${savedTest.fullMarks})`,
+      targetType: 'class_test',
+      targetId: savedTest.id,
+      targetLabel: `${savedTest.title} · ${savedTest.subjectCode}`,
+      subjectId: savedTest.subjectId,
+      subjectCode: savedTest.subjectCode,
+      part: savedTest.part,
+      classId: savedTest.classId,
+      semester: savedTest.semester,
+      metadata: { testDate: savedTest.testDate, fullMarks: savedTest.fullMarks },
+    });
+
     return savedTest;
   };
 
@@ -2915,6 +3652,22 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         console.warn('Firestore deleteClassTest sync:', e);
       }
     }
+
+    await recordAuditLog({
+      action: 'class_test.deleted',
+      category: 'class_test',
+      severity: 'warning',
+      summary: `Deleted Class Test "${target.title}" (${target.subjectCode}, ${relatedMarks.length} mark records removed)`,
+      targetType: 'class_test',
+      targetId: classTestId,
+      targetLabel: `${target.title} · ${target.subjectCode}`,
+      subjectId: target.subjectId,
+      subjectCode: target.subjectCode,
+      part: target.part,
+      classId: target.classId,
+      semester: target.semester,
+      metadata: { removedMarksCount: relatedMarks.length },
+    });
   };
 
   const saveClassTestMarks = async (params: {
@@ -3013,10 +3766,29 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }
 
+    await recordAuditLog({
+      action: 'class_test.marks_saved',
+      category: 'class_test',
+      severity: 'info',
+      summary: `Saved marks for "${ct.title}" (${savedMarks.length} student(s), ${ct.subjectCode} ${ct.part})`,
+      targetType: 'class_test',
+      targetId: ct.id,
+      targetLabel: `${ct.title} · ${ct.subjectCode}`,
+      subjectId: ct.subjectId,
+      subjectCode: ct.subjectCode,
+      part: ct.part,
+      classId: ct.classId,
+      semester: ct.semester,
+      metadata: { studentsSaved: savedMarks.length, fullMarks: ct.fullMarks },
+    });
+
     return savedMarks;
   };
 
   const resetToDefaultBTEBData = async () => {
+    if (!isAdmin) {
+      throw new Error('Access Denied: Only Administrators can reset curriculum data.');
+    }
     setSubjects(BTEB_CURRICULUM_2022_SUBJECTS);
     setClasses(BTEB_CLASSES);
     setAssignments([]);
@@ -3038,6 +3810,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   };
 
   const clearAllDemoData = async () => {
+    if (!isAdmin) {
+      throw new Error('Access Denied: Only Administrators can clear institutional data.');
+    }
     setSessions([]);
     setRecords([]);
     setStudents([]);
@@ -3127,6 +3902,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         midExamMarks,
         classTests,
         classTestMarks,
+        auditLogs,
         isAuthenticated,
         isAdmin,
         isRootUser,

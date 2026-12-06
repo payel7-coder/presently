@@ -21,12 +21,34 @@ interface AuthenticatedRequest extends Request {
 }
 
 const VALID_HOST_REGEX = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function parseAllowedOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const rawList = [process.env.APP_URL, process.env.ALLOWED_APP_ORIGINS]
+    .filter(Boolean)
+    .join(',');
+  for (const item of rawList.split(',')) {
+    const trimmed = item.trim();
+    if (!trimmed || trimmed === 'MY_APP_URL') continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        allowed.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries
+    }
+  }
+  return allowed;
+}
 
 export function resolveSafeAppOrigin(req: Request, override?: string): string {
   if (override) {
     return new URL(override).origin;
   }
 
+  const allowedOrigins = parseAllowedOrigins();
   const envOrigin = process.env.APP_URL?.trim();
   if (envOrigin && envOrigin !== 'MY_APP_URL') {
     try {
@@ -35,17 +57,24 @@ export function resolveSafeAppOrigin(req: Request, override?: string): string {
         return parsed.origin;
       }
     } catch {
-      // Fall through to validated host header check
+      // Fall through to allowlist check
     }
   }
 
   const hostHeader = (req.get('host') || '').trim();
   if (hostHeader && VALID_HOST_REGEX.test(hostHeader)) {
     const protocol = req.protocol === 'https' ? 'https' : 'http';
-    return `${protocol}://${hostHeader}`;
+    const candidateOrigin = `${protocol}://${hostHeader}`;
+    const hostnameOnly = hostHeader.split(':')[0].toLowerCase();
+    if (allowedOrigins.has(candidateOrigin) || LOCAL_HOSTS.has(hostnameOnly)) {
+      return candidateOrigin;
+    }
+    if (process.env.NODE_ENV !== 'production' && allowedOrigins.size === 0) {
+      return candidateOrigin;
+    }
   }
 
-  return 'http://localhost:3000';
+  return allowedOrigins.values().next().value || 'http://localhost:3000';
 }
 
 export function createAuthApiApp(options: CreateServerAppOptions = {}): {
@@ -66,14 +95,19 @@ export function createAuthApiApp(options: CreateServerAppOptions = {}): {
   service.ensurePrimaryAdminDirectoryStub();
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '100kb' }));
 
-  // Prevent reset token leakage via Referer header & cache sensitive auth responses
+  // Harden HTTP security headers and prevent reset token leakage via Referer
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (req.path === '/reset-password' || req.path.startsWith('/api/auth') || req.path === '/forgot-password') {
       res.setHeader('Referrer-Policy', 'no-referrer');
+    } else {
+      res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     }
     next();
   });
@@ -209,7 +243,7 @@ export function createAuthApiApp(options: CreateServerAppOptions = {}): {
         email: req.body?.email,
         password: req.body?.password,
         name: req.body?.name,
-        role: req.body?.role,
+        role: 'teacher',
       });
       res.status(201).json(result);
     } catch (err) {

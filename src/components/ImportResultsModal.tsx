@@ -13,6 +13,7 @@ import {
   ResultImportParseOutput,
 } from '../utils/resultImportLogic';
 import { formatResultStatusLabel } from '../utils/formFillupLogic';
+import { formatCsvRow } from '../utils/csvSafety';
 import {
   FileSpreadsheet,
   Upload,
@@ -56,7 +57,20 @@ export const ImportResultsModal: React.FC<ImportResultsModalProps> = ({
     setFileName(file.name);
     setErrorMessage(null);
 
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage('Uploaded spreadsheet exceeds maximum size limit of 5 MB.');
+      setParseResult(null);
+      return;
+    }
+
     const lower = file.name.toLowerCase();
+    if (lower.endsWith('.xls')) {
+      setErrorMessage(
+        'Legacy binary .xls files are not supported. Please convert and upload as .xlsx or .csv.'
+      );
+      setParseResult(null);
+      return;
+    }
     const isTextCsv = lower.endsWith('.csv') || lower.endsWith('.txt');
     const reader = new FileReader();
 
@@ -78,10 +92,14 @@ export const ImportResultsModal: React.FC<ImportResultsModalProps> = ({
         setParseResult(parsed);
       } catch (err: any) {
         setErrorMessage(
-          err?.message || 'Unable to read this spreadsheet. Ensure it is a valid .xlsx, .xls, or .csv file.'
+          err?.message || 'Unable to read this spreadsheet. Ensure it is a valid .xlsx or .csv file.'
         );
         setParseResult(null);
       }
+    };
+    reader.onerror = () => {
+      setErrorMessage('Failed to read the selected spreadsheet file.');
+      setParseResult(null);
     };
 
     if (isTextCsv) {
@@ -162,12 +180,21 @@ export const ImportResultsModal: React.FC<ImportResultsModalProps> = ({
       'Roll Number,Student Name,Result Status,Referred Subjects,Referred Semesters,Practical Subjects,Delay Fee,Result Note';
     const sampleLines = activeStudents.map((stu, idx) => {
       if (idx === 0) {
-        return `"${stu.rollNumber}","${stu.name}",regular,0,0,3,No,"GPA 3.65"`;
+        return formatCsvRow([stu.rollNumber, stu.name, 'regular', 0, 0, 3, 'No', 'GPA 3.65']);
       }
       if (idx === 1) {
-        return `"${stu.rollNumber}","${stu.name}",regular_with_referred,2,1,3,Yes,"Ref: 28531, 28532"`;
+        return formatCsvRow([
+          stu.rollNumber,
+          stu.name,
+          'regular_with_referred',
+          2,
+          1,
+          3,
+          'Yes',
+          'Ref: 28531, 28532',
+        ]);
       }
-      return `"${stu.rollNumber}","${stu.name}",regular,0,0,3,No,"GPA 3.40"`;
+      return formatCsvRow([stu.rollNumber, stu.name, 'regular', 0, 0, 3, 'No', 'GPA 3.40']);
     });
 
     const csvText = [header, ...sampleLines].join('\n');
@@ -228,7 +255,7 @@ export const ImportResultsModal: React.FC<ImportResultsModalProps> = ({
                 Import Student Results (Excel / CSV)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Upload .xlsx, .xls, or .csv results for {classGroup.name}. Payable Tk fees auto-calculate from the admin fee schedule.
+                Upload .xlsx or .csv results for {classGroup.name}. Payable Tk fees auto-calculate from the admin fee schedule.
               </p>
             </div>
           </div>
@@ -296,7 +323,7 @@ export const ImportResultsModal: React.FC<ImportResultsModalProps> = ({
             type="file"
             ref={fileInputRef}
             aria-label="Upload Excel or CSV student results file"
-            accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={handleFileChange}
             className="hidden"
           />
@@ -319,7 +346,7 @@ export const ImportResultsModal: React.FC<ImportResultsModalProps> = ({
               {fileName ? (
                 <span className="text-emerald-700 font-mono">Loaded: {fileName}</span>
               ) : (
-                'Click or drag & drop an Excel (.xlsx / .xls) or CSV (.csv) result sheet'
+                'Click or drag & drop an Excel (.xlsx) or CSV (.csv) result sheet'
               )}
             </p>
             <p className="text-[11px] text-slate-400 mt-1">

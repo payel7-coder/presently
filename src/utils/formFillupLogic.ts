@@ -8,6 +8,7 @@ import {
   Student,
   User,
 } from '../types/attendance';
+import { formatQuotedCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export interface FeeBreakdown {
   examFeeAmount: number;
@@ -350,9 +351,15 @@ export function exportFormFillupToCSV(params: {
   });
 
   const rows: string[] = [];
-  rows.push(`# BTEB Semester Final Form Fill-up Fee Ledger: ${classGroup.name} (${classGroup.semester} Semester)`);
   rows.push(
-    `# Coordinator: ${coordinator ? `${coordinator.name} (${coordinator.email})` : 'Assigned Faculty'} | Exam Fee: ${feeConfig.examFee} | Ref Exam/Sub: ${feeConfig.referredExamFeePerSubject} | Practical/Sub: ${feeConfig.practicalFeePerSubject} | Question: ${feeConfig.questionFee} | Delay: ${feeConfig.delayFee}`
+    sanitizeCsvCommentHeader(
+      `# BTEB Semester Final Form Fill-up Fee Ledger: ${classGroup.name} (${classGroup.semester} Semester)`
+    )
+  );
+  rows.push(
+    sanitizeCsvCommentHeader(
+      `# Coordinator: ${coordinator ? `${coordinator.name} (${coordinator.email})` : 'Assigned Faculty'} | Exam Fee: ${feeConfig.examFee} | Ref Exam/Sub: ${feeConfig.referredExamFeePerSubject} | Practical/Sub: ${feeConfig.practicalFeePerSubject} | Question: ${feeConfig.questionFee} | Delay: ${feeConfig.delayFee}`
+    )
   );
   rows.push(
     'Roll Number,Student Name,Result Status,Ref Subjects,Ref Semesters,Practical Subjects,Delay Fee,Exam Fee (Tk),Ref Exam (Tk),Marksheet Reg (Tk),Marksheet Ref (Tk),Center Reg (Tk),Center Ref (Tk),Practical (Tk),Question (Tk),Delay (Tk),Total Tk,Payment Status,Result Notes'
@@ -377,17 +384,17 @@ export function exportFormFillupToCSV(params: {
         };
     const breakdown = calculateStudentFormFillupFee(feeConfig, input);
     const paymentStatus = rec?.paymentStatus || 'pending';
-    const note = (rec?.resultSummaryNote || '').replace(/"/g, '""');
+    const note = rec?.resultSummaryNote || '';
 
     rows.push(
-      [
-        `"${stu.rollNumber}"`,
-        `"${stu.name.replace(/"/g, '""')}"`,
-        `"${formatResultStatusLabel(input.resultStatus)}"`,
+      formatQuotedCsvRow([
+        stu.rollNumber,
+        stu.name,
+        formatResultStatusLabel(input.resultStatus),
         input.referredSubjectsCount,
         input.referredSemestersCount,
         input.practicalSubjectsCount,
-        input.applyDelayFee ? '"Yes"' : '"No"',
+        input.applyDelayFee ? 'Yes' : 'No',
         breakdown.examFeeAmount,
         breakdown.referredExamFeeAmount,
         breakdown.marksheetRegularAmount,
@@ -398,9 +405,9 @@ export function exportFormFillupToCSV(params: {
         breakdown.questionFeeAmount,
         breakdown.delayFeeAmount,
         breakdown.totalAmountTk,
-        `"${paymentStatus.toUpperCase()}"`,
-        `"${note}"`,
-      ].join(',')
+        paymentStatus.toUpperCase(),
+        note,
+      ])
     );
   });
 

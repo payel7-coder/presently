@@ -130,7 +130,7 @@ export const DownloadRegisterModal: React.FC<DownloadRegisterModalProps> = ({
         part: selectedPart === 'all' ? undefined : selectedPart,
       });
       const blobUrl = doc.output('bloburl');
-      const printWindow = window.open(blobUrl, '_blank');
+      const printWindow = window.open(blobUrl, '_blank', 'noopener,noreferrer');
       if (!printWindow) {
         doc.save(`BTEB_${subject.code}_Register.pdf`);
       }

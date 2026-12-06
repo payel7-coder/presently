@@ -9,7 +9,8 @@ export type NavIconKey =
   | 'trending-up'
   | 'bar-chart-3'
   | 'users'
-  | 'school';
+  | 'school'
+  | 'scroll-text';
 
 export interface NavMenuItem {
   id: string;
@@ -90,6 +91,13 @@ export const TEACHER_NAV_ITEMS: NavMenuItem[] = [
     description: 'Class rosters & student profiles',
     icon: 'users',
   },
+  {
+    id: 'audit-log',
+    label: 'Audit Log',
+    shortLabel: 'Audit',
+    description: 'Role-scoped activity history',
+    icon: 'scroll-text',
+  },
 ];
 
 export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
@@ -155,6 +163,13 @@ export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Reports',
     description: 'Attendance ledgers & PDF exports',
     icon: 'bar-chart-3',
+  },
+  {
+    id: 'audit-log',
+    label: 'Audit Log',
+    shortLabel: 'Audit',
+    description: 'Institutional role & activity audit trail',
+    icon: 'scroll-text',
   },
 ];
 

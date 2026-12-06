@@ -14,8 +14,20 @@ import {
   validatePasswordResetPayload,
 } from '../src/utils/passwordResetLogic.ts';
 
+const VALID_USER_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+
 function isPrimaryAdminEmail(email?: string | null): boolean {
   return Boolean(email && email.trim().toLowerCase() === 'payelahmed70@gmail.com');
+}
+
+function sanitizeProvidedUserId(rawId?: unknown): string | undefined {
+  if (typeof rawId !== 'string') return undefined;
+  const trimmed = rawId.trim();
+  if (!trimmed) return undefined;
+  if (!VALID_USER_ID_RE.test(trimmed)) {
+    throw new HttpError(400, 'Invalid user identifier format.');
+  }
+  return trimmed;
 }
 
 export class HttpError extends Error {
@@ -205,17 +217,12 @@ export class PasswordResetService {
       );
     }
 
-    const resolvedRole: 'admin' | 'teacher' = isPrimary
-      ? 'admin'
-      : input.role === 'admin'
-        ? 'admin'
-        : 'teacher';
+    const resolvedRole: 'admin' | 'teacher' = isPrimary ? 'admin' : 'teacher';
     const approvalStatus: 'approved' | 'pending' = isPrimary ? 'approved' : 'pending';
     const passwordHash = await bcrypt.hash(input.password, this.bcryptRounds);
     const nowIso = new Date(this.nowFn()).toISOString();
-    const userId =
-      input.id?.trim() ||
-      (isPrimary ? 'admin-payel' : `usr-${crypto.randomUUID()}`);
+    const safeProvidedId = sanitizeProvidedUserId(input.id);
+    const userId = safeProvidedId || (isPrimary ? 'admin-payel' : `usr-${crypto.randomUUID()}`);
 
     this.db
       .prepare(
@@ -425,7 +432,7 @@ export class PasswordResetService {
       return toPublicUser(this.findUserById(existing.id)!);
     }
 
-    const userId = input.id?.trim() || `usr-${crypto.randomUUID()}`;
+    const userId = sanitizeProvidedUserId(input.id) || `usr-${crypto.randomUUID()}`;
     this.db
       .prepare(
         `INSERT INTO auth_users (

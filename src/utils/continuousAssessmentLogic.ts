@@ -30,6 +30,7 @@ import {
   resolveLetterGrade,
   round2,
 } from './gradingUtils';
+import { formatCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export {
   createEmptyGradeCounts,
@@ -816,10 +817,16 @@ export function exportContinuousAssessmentToCSV(params: {
   ];
 
   const rows: string[] = [
-    `# Continuous Assessment Sheet (${assessmentType === 'TC' ? 'Theory Continuous - T.C' : 'Practical Continuous - P.C'})`,
-    `# Subject: ${subject.code} - ${subject.name} | Semester: ${classGroup.semester} (${classGroup.name})`,
-    `# Weight Rules: ${enabledKeys.map(k => `${COMPONENT_METADATA[k].label} ${getComponentConfig(config.components, k).weight}%`).join(' | ')} | Max Marks: ${config.maxContinuousMarks}`,
-    headers.map(h => `"${h}"`).join(','),
+    sanitizeCsvCommentHeader(
+      `# Continuous Assessment Sheet (${assessmentType === 'TC' ? 'Theory Continuous - T.C' : 'Practical Continuous - P.C'})`
+    ),
+    sanitizeCsvCommentHeader(
+      `# Subject: ${subject.code} - ${subject.name} | Semester: ${classGroup.semester} (${classGroup.name})`
+    ),
+    sanitizeCsvCommentHeader(
+      `# Weight Rules: ${enabledKeys.map(k => `${COMPONENT_METADATA[k].label} ${getComponentConfig(config.components, k).weight}%`).join(' | ')} | Max Marks: ${config.maxContinuousMarks}`
+    ),
+    formatCsvRow(headers),
   ];
 
   students.forEach(stu => {
@@ -828,21 +835,21 @@ export function exportContinuousAssessmentToCSV(params: {
     const compCols = enabledKeys.flatMap(k => {
       const b = calc.breakdown[k];
       return [
-        `"${b.obtained} / ${b.max}"`,
-        `"${b.normalizedPct.toFixed(2)}%"`,
-        `"${b.contributionPct.toFixed(2)}%"`,
+        `${b.obtained} / ${b.max}`,
+        `${b.normalizedPct.toFixed(2)}%`,
+        `${b.contributionPct.toFixed(2)}%`,
       ];
     });
 
     rows.push(
-      [
-        `"${stu.rollNumber}"`,
-        `"${stu.registrationNumber || '-'}"`,
-        `"${stu.name}"`,
+      formatCsvRow([
+        stu.rollNumber,
+        stu.registrationNumber || '-',
+        stu.name,
         ...compCols,
-        `"${calc.totalPercentage.toFixed(2)}%"`,
-        `"${calc.finalMarks.toFixed(2)}"`,
-      ].join(',')
+        `${calc.totalPercentage.toFixed(2)}%`,
+        calc.finalMarks.toFixed(2),
+      ])
     );
   });
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useAttendance } from '../context/AttendanceContext';
 import { AttendanceStatus, Student, SubjectPart } from '../types/attendance';
 import { Avatar } from './Avatar';
@@ -19,7 +19,9 @@ import {
   AlertCircle,
   X,
   History,
-  Pencil
+  Pencil,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import {
   buildInitialRollCallDraft,
@@ -169,6 +171,44 @@ export const AttendanceStudio: React.FC<AttendanceStudioProps> = ({
 
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [isAbsentModalOpen, setIsAbsentModalOpen] = useState(false);
+
+  const courseScrollRef = useRef<HTMLDivElement | null>(null);
+  const [courseScrollState, setCourseScrollState] = useState({
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
+
+  const updateCourseScrollState = useCallback(() => {
+    const el = courseScrollRef.current;
+    if (!el) return;
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    setCourseScrollState({
+      canScrollLeft: el.scrollLeft > 4,
+      canScrollRight: maxScrollLeft - el.scrollLeft > 4,
+    });
+  }, []);
+
+  useEffect(() => {
+    updateCourseScrollState();
+    const el = courseScrollRef.current;
+    if (!el) return;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => updateCourseScrollState());
+      observer.observe(el);
+    }
+    window.addEventListener('resize', updateCourseScrollState);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateCourseScrollState);
+    };
+  }, [assignedSubjects.length, updateCourseScrollState]);
+
+  const scrollCoursesBy = (delta: number) => {
+    const el = courseScrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     if (!activeSubjectId || !sessionDate || classStudents.length === 0) return;
@@ -384,47 +424,82 @@ export const AttendanceStudio: React.FC<AttendanceStudioProps> = ({
         </div>
 
         {/* Course & Part Tabs */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-          {assignedSubjects.map(({ subject, classGroup, assignment }) => {
-            const part: SubjectPart = assignment.part || 'theory';
-            const isSelected = assignment.id === selectedAssignmentId;
-            return (
-              <button
-                key={assignment.id}
-                type="button"
-                onClick={() => {
-                  setSelectedAssignmentId(assignment.id);
-                  setJustSubmitted(false);
-                }}
-                className={`px-3.5 py-2 rounded-lg text-left border transition-colors shrink-0 ${
-                  isSelected
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-[11px]">
-                  <span className="font-mono font-semibold">{subject.code}</span>
-                  <span
-                    className={`font-semibold uppercase px-1.5 py-0.5 rounded text-[10px] ${
-                      isSelected
-                        ? 'bg-white/15 text-white'
-                        : part === 'practical'
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : 'bg-indigo-50 text-indigo-700'
-                    }`}
-                  >
-                    {part === 'practical' ? 'Practical' : 'Theory'}
-                  </span>
-                  <span className={isSelected ? 'text-slate-300' : 'text-slate-400'}>
-                    {classGroup.name}
-                  </span>
-                </div>
-                <p className="text-xs font-medium truncate max-w-[190px] mt-0.5">
-                  {subject.name}
-                </p>
-              </button>
-            );
-          })}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Select a Course ({assignedSubjects.length})
+            </span>
+            {(courseScrollState.canScrollLeft || courseScrollState.canScrollRight) && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => scrollCoursesBy(-260)}
+                  disabled={!courseScrollState.canScrollLeft}
+                  aria-label="Scroll courses left"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-600 transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollCoursesBy(260)}
+                  disabled={!courseScrollState.canScrollRight}
+                  aria-label="Scroll courses right"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-600 transition-colors"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div
+            ref={courseScrollRef}
+            onScroll={updateCourseScrollState}
+            data-testid="take-attendance-course-list"
+            className="flex items-center gap-2 overflow-x-auto styled-scrollbar pb-2.5"
+          >
+            {assignedSubjects.map(({ subject, classGroup, assignment }) => {
+              const part: SubjectPart = assignment.part || 'theory';
+              const isSelected = assignment.id === selectedAssignmentId;
+              return (
+                <button
+                  key={assignment.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedAssignmentId(assignment.id);
+                    setJustSubmitted(false);
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-left border transition-colors shrink-0 ${
+                    isSelected
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-mono font-semibold">{subject.code}</span>
+                    <span
+                      className={`font-semibold uppercase px-1.5 py-0.5 rounded text-[10px] ${
+                        isSelected
+                          ? 'bg-white/15 text-white'
+                          : part === 'practical'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-indigo-50 text-indigo-700'
+                      }`}
+                    >
+                      {part === 'practical' ? 'Practical' : 'Theory'}
+                    </span>
+                    <span className={isSelected ? 'text-slate-300' : 'text-slate-400'}>
+                      {classGroup.name}
+                    </span>
+                  </div>
+                  <p className="text-xs font-medium truncate max-w-[190px] mt-0.5">
+                    {subject.name}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 

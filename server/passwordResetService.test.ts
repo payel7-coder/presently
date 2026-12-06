@@ -347,4 +347,40 @@ describe('Password Reset System API & Security Integration', () => {
     assert.equal(harness.sentEmails.length, 1);
     assert.ok(harness.sentEmails[0].resetUrl.startsWith('https://portal.bteb.edu.bd/reset-password?token='));
   });
+
+  it('ignores client-supplied role: admin on registration and enforces security headers', async () => {
+    const res = await fetch(`${harness.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'attacker.teacher@bteb.edu.bd',
+        name: 'Rogue Faculty',
+        password: 'Strong#Password123',
+        role: 'admin',
+      }),
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.headers.get('x-powered-by'), null);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+
+    const json = (await res.json()) as any;
+    assert.equal(json.user.role, 'teacher');
+    assert.equal(json.user.approvalStatus, 'pending');
+    assert.equal(json.requiresApproval, true);
+    assert.equal(json.accessToken, undefined);
+
+    const badIdRes = await fetch(`${harness.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'bad/id with spaces',
+        email: 'valid.teacher2@bteb.edu.bd',
+        name: 'Valid Teacher',
+        password: 'Strong#Password123',
+      }),
+    });
+    assert.equal(badIdRes.status, 400);
+  });
 });

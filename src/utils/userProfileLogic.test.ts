@@ -45,6 +45,22 @@ test('buildUserProfileUpdatePayload validates required fields, clamps daily targ
   });
   assert.equal(badAvatar.valid, false);
 
+  const svgAvatar = buildUserProfileUpdatePayload(teacherUser, {
+    name: 'Engr. Mahmudul Hasan',
+    department: 'CST',
+    employeeId: 'BTEB-101',
+    avatar: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+',
+  });
+  assert.equal(svgAvatar.valid, false);
+
+  const httpAvatar = buildUserProfileUpdatePayload(teacherUser, {
+    name: 'Engr. Mahmudul Hasan',
+    department: 'CST',
+    employeeId: 'BTEB-101',
+    avatar: 'http://insecure.example.com/avatar.png',
+  });
+  assert.equal(httpAvatar.valid, false);
+
   const valid = buildUserProfileUpdatePayload(teacherUser, {
     name: '  Engr. Mahmudul Hasan, M.Sc.  ',
     department: '  Computer Science & Technology  ',

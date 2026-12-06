@@ -28,6 +28,7 @@ import {
   resolveLetterGrade,
   round2,
 } from './gradingUtils';
+import { formatQuotedCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export type PerformanceSegment = 'all' | 'top_performers' | 'on_track' | 'at_risk';
 
@@ -929,8 +930,8 @@ export function exportStudentPerformanceToCSV(params: {
 }): string {
   const { rows, scopeLabel } = params;
   const header = [
-    `# Student Academic Performance Dashboard (${scopeLabel})`,
-    `# Exported At: ${new Date().toISOString()} | Total Students: ${rows.length}`,
+    sanitizeCsvCommentHeader(`# Student Academic Performance Dashboard (${scopeLabel})`),
+    sanitizeCsvCommentHeader(`# Exported At: ${new Date().toISOString()} | Total Students: ${rows.length}`),
     'Roll No,Registration No,Student Name,Batch,Attendance %,Assignments,Class Tests Sum,Mid Exam,Continuous (T.C/P.C),Composite %,Grade,Standing,Risk Flags',
   ];
 
@@ -962,21 +963,21 @@ export function exportStudentPerformanceToCSV(params: {
             ? 'On Track'
             : 'Pending Data';
 
-    return [
-      `"${r.student.rollNumber}"`,
-      `"${r.student.registrationNumber || '-'}"`,
-      `"${r.student.name.replace(/"/g, '""')}"`,
-      `"${(r.classGroup?.name || '-').replace(/"/g, '""')}"`,
-      `"${attText}"`,
-      `"${asgText}"`,
-      `"${ctText}"`,
-      `"${midText}"`,
-      `"${caText}"`,
-      `"${compText}"`,
-      `"${r.grade || '-'}"`,
-      `"${standing}"`,
-      `"${r.riskReasons.join('; ').replace(/"/g, '""') || 'None'}"`,
-    ].join(',');
+    return formatQuotedCsvRow([
+      r.student.rollNumber,
+      r.student.registrationNumber || '-',
+      r.student.name,
+      r.classGroup?.name || '-',
+      attText,
+      asgText,
+      ctText,
+      midText,
+      caText,
+      compText,
+      r.grade || '-',
+      standing,
+      r.riskReasons.join('; ') || 'None',
+    ]);
   });
 
   return [...header, ...lines].join('\n');

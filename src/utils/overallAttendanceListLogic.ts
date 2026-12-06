@@ -7,6 +7,7 @@ import {
   SubjectPart,
 } from '../types/attendance';
 import { calculateStudentAttendanceStats } from './attendanceLogic';
+import { formatCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 export type OverallAttendanceStandingFilter = 'all' | 'eligible' | 'below_threshold';
 export type OverallAttendanceSortMode = 'roll' | 'percentage_asc' | 'percentage_desc' | 'name';
@@ -222,14 +223,6 @@ export function buildOverallAttendanceList(params: {
   };
 }
 
-function escapeCsvCell(value: string | number): string {
-  const str = String(value ?? '');
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 export function exportOverallAttendanceListToCSV(
   result: OverallAttendanceListResult,
   meta: {
@@ -239,13 +232,13 @@ export function exportOverallAttendanceListToCSV(
   }
 ): string {
   const lines: string[] = [
-    `# Overall Student Attendance Percentage List`,
-    `# Subject: ${meta.subjectLabel}`,
-    `# Course Part: ${meta.partLabel}`,
-    `# Class / Batch: ${meta.classLabel}`,
-    `# Date Scope: ${result.dateScopeLabel}`,
-    `# Threshold: ${result.threshold}%`,
-    [
+    sanitizeCsvCommentHeader(`# Overall Student Attendance Percentage List`),
+    sanitizeCsvCommentHeader(`# Subject: ${meta.subjectLabel}`),
+    sanitizeCsvCommentHeader(`# Course Part: ${meta.partLabel}`),
+    sanitizeCsvCommentHeader(`# Class / Batch: ${meta.classLabel}`),
+    sanitizeCsvCommentHeader(`# Date Scope: ${result.dateScopeLabel}`),
+    sanitizeCsvCommentHeader(`# Threshold: ${result.threshold}%`),
+    formatCsvRow([
       '#',
       'Roll Number',
       'Registration Number',
@@ -258,9 +251,7 @@ export function exportOverallAttendanceListToCSV(
       'Excused',
       'Overall Attendance %',
       'Standing',
-    ]
-      .map(escapeCsvCell)
-      .join(','),
+    ]),
   ];
 
   result.rows.forEach((row, index) => {
@@ -274,7 +265,7 @@ export function exportOverallAttendanceListToCSV(
         : 'No Data';
 
     lines.push(
-      [
+      formatCsvRow([
         index + 1,
         row.rollNumber,
         row.registrationNumber || '-',
@@ -287,9 +278,7 @@ export function exportOverallAttendanceListToCSV(
         row.excused,
         pctText,
         standingText,
-      ]
-        .map(escapeCsvCell)
-        .join(',')
+      ])
     );
   });
 

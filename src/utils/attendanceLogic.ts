@@ -14,6 +14,7 @@ import {
   UserRole,
 } from '../types/attendance';
 import { normalizeStudentSessionFields } from './studentSessionLogic';
+import { formatCsvRow, formatQuotedCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
 
 /**
  * Parses raw CSV string into student records with line-by-line validation.
@@ -38,6 +39,11 @@ export function parseStudentCSV(csvContent: string, targetClassId: string): CSVP
 
   if (lines.length < 2) {
     result.errors.push({ line: 1, message: 'CSV must contain a header row and at least one student row' });
+    return result;
+  }
+
+  if (lines.length > 2001) {
+    result.errors.push({ line: 1, message: 'CSV exceeds maximum limit of 2,000 student rows per import' });
     return result;
   }
 
@@ -408,7 +414,7 @@ export function exportAttendanceToCSV(
   const sortedSessions = [...sessions].sort((a, b) => a.date.localeCompare(b.date));
   
   // Header row
-  const sessionHeaders = sortedSessions.map(s => s.timeSlot ? `"${s.date} (${s.timeSlot})"` : `"${s.date}"`);
+  const sessionHeaders = sortedSessions.map(s => (s.timeSlot ? `${s.date} (${s.timeSlot})` : s.date));
   const headers = ['Roll No', 'Student Name', 'Email', ...sessionHeaders, 'Total Present', 'Total Absent', 'Total Late', 'Attendance %', 'Status'];
 
   // Map of studentId -> sessionId -> record
@@ -421,10 +427,10 @@ export function exportAttendanceToCSV(
   });
 
   const rows: string[] = [];
-  rows.push(`# Attendance Report: ${subjectName} - ${className}`);
-  rows.push(`# Generated At: ${new Date().toISOString()}`);
-  rows.push(`# Total Sessions: ${sortedSessions.length} | Total Students: ${students.length}`);
-  rows.push(headers.join(','));
+  rows.push(sanitizeCsvCommentHeader(`# Attendance Report: ${subjectName} - ${className}`));
+  rows.push(sanitizeCsvCommentHeader(`# Generated At: ${new Date().toISOString()}`));
+  rows.push(sanitizeCsvCommentHeader(`# Total Sessions: ${sortedSessions.length} | Total Students: ${students.length}`));
+  rows.push(formatCsvRow(headers));
 
   students.forEach(student => {
     const studentRecords = recordMap.get(student.id) || new Map();
@@ -459,18 +465,19 @@ export function exportAttendanceToCSV(
     const pct = totalSessions > 0 ? ((effectiveAttended / totalSessions) * 100).toFixed(1) : '100.0';
     const riskStatus = parseFloat(pct) < 75 ? 'AT RISK (<75%)' : 'Good Standing';
 
-    const row = [
-      `"${student.rollNumber}"`,
-      `"${student.name}"`,
-      `"${student.email}"`,
-      ...sessionValues.map(v => `"${v}"`),
-      present,
-      absent,
-      late,
-      `"${pct}%"`,
-      `"${riskStatus}"`,
-    ];
-    rows.push(row.join(','));
+    rows.push(
+      formatQuotedCsvRow([
+        student.rollNumber,
+        student.name,
+        student.email,
+        ...sessionValues,
+        present,
+        absent,
+        late,
+        `${pct}%`,
+        riskStatus,
+      ])
+    );
   });
 
   return rows.join('\n');

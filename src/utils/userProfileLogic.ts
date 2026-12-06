@@ -39,14 +39,20 @@ function cleanOptional(value?: string, maxLength = 500): string | undefined {
   return trimmed.slice(0, maxLength);
 }
 
+const SAFE_RASTER_DATA_IMAGE_RE =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_HTTPS_URL_RE = /^https:\/\/[^\s<>"'`]+$/i;
+
 export function isValidAvatarSource(avatar?: string): boolean {
   if (!avatar || !avatar.trim()) return true;
   const trimmed = avatar.trim();
-  return (
-    trimmed.startsWith('data:image/') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://')
-  );
+  if (SAFE_RASTER_DATA_IMAGE_RE.test(trimmed)) {
+    return trimmed.length <= 350_000;
+  }
+  if (SAFE_HTTPS_URL_RE.test(trimmed)) {
+    return trimmed.length <= 2048;
+  }
+  return false;
 }
 
 /**
@@ -77,7 +83,7 @@ export function buildUserProfileUpdatePayload(
   if (!isValidAvatarSource(input.avatar)) {
     return {
       valid: false,
-      error: 'Profile photo must be a valid image upload or http(s) URL.',
+      error: 'Profile photo must be a valid PNG/JPG/WebP/GIF image upload or HTTPS URL.',
     };
   }
 

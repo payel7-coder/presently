@@ -1,6 +1,7 @@
 import {
   AttendanceRecord,
   AttendanceSession,
+  AuditLogEntry,
   ClassTest,
   ContinuousAssessmentConfig,
   CourseworkAssignment,
@@ -13,6 +14,7 @@ import {
   SubjectAssignment,
   User,
 } from '../types/attendance';
+import { buildAuditLogEntry } from './auditLogLogic';
 
 export type DevPreviewRole = 'admin' | 'teacher';
 
@@ -31,6 +33,7 @@ export interface DevPreviewDataset {
   midExamMarks: StudentMidExamMark[];
   classTests: ClassTest[];
   classTestMarks: StudentClassTestMark[];
+  auditLogs: AuditLogEntry[];
 }
 
 export function getDevPreviewRole(): DevPreviewRole | null {
@@ -559,6 +562,124 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     },
   ];
 
+  const auditLogs: AuditLogEntry[] = [
+    buildAuditLogEntry({
+      id: 'preview-audit-1',
+      timestamp: `${today}T10:15:00.000Z`,
+      action: 'attendance.session_recorded',
+      category: 'attendance',
+      severity: 'info',
+      actor: teacherUser,
+      summary: 'Recorded Theory attendance for 25711 (2 present, 1 absent, 1 late)',
+      targetType: 'session',
+      targetId: 'preview-ses-today',
+      targetLabel: '25711 · Theory Roll Call',
+      subjectId: 'bteb-25711',
+      subjectCode: '25711',
+      part: 'theory',
+      classId: 'class-cst-1',
+      semester: '1st',
+      metadata: { presentCount: 2, absentCount: 1, lateCount: 1, date: today },
+    }),
+    buildAuditLogEntry({
+      id: 'preview-audit-2',
+      timestamp: `${today}T10:00:00.000Z`,
+      action: 'class_test.marks_saved',
+      category: 'class_test',
+      severity: 'info',
+      actor: teacherUser,
+      summary: 'Saved Class Test 2 marks for 3 students in 25911 (Theory)',
+      targetType: 'class_test',
+      targetId: 'ct-1st__bteb-25911__theory__ct2',
+      targetLabel: 'Class Test 2 · 25911',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      part: 'theory',
+      classId: 'class-cst-1',
+      semester: '1st',
+      metadata: { evaluatedStudents: 3, fullMarks: 20 },
+    }),
+    buildAuditLogEntry({
+      id: 'preview-audit-3',
+      timestamp: `${today}T09:40:00.000Z`,
+      action: 'user.role_updated',
+      category: 'governance',
+      severity: 'critical',
+      actor: adminUser,
+      summary: 'Updated institutional role access permissions for faculty directory',
+      targetType: 'user',
+      targetId: 'preview-faculty-audit-ref',
+      targetLabel: 'Faculty Access Policy',
+      metadata: { previousRole: 'teacher', newRole: 'admin' },
+    }),
+    buildAuditLogEntry({
+      id: 'preview-audit-4',
+      timestamp: `${today}T09:15:00.000Z`,
+      action: 'student.bulk_imported',
+      category: 'student_roster',
+      severity: 'warning',
+      actor: adminUser,
+      summary: 'Imported 4 enrolled student profiles into 1st Semester CST batch',
+      targetType: 'class',
+      targetId: 'class-cst-1',
+      targetLabel: '1st Semester · CST (85)',
+      classId: 'class-cst-1',
+      semester: '1st',
+      metadata: { importedCount: 4 },
+    }),
+    buildAuditLogEntry({
+      id: 'preview-audit-5',
+      timestamp: `${today}T08:50:00.000Z`,
+      action: 'continuous_assessment.config_saved',
+      category: 'continuous_assessment',
+      severity: 'warning',
+      actor: adminUser,
+      summary: 'Configured T.C weights for 25911 (10% Att, 15% Asg, 15% CT, 30% Mid, 30% Proj)',
+      targetType: 'continuous_assessment_config',
+      targetId: 'ca-cfg-1st__bteb-25911__TC',
+      targetLabel: '25911 · T.C Max 60',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      part: 'theory',
+      classId: 'class-cst-1',
+      semester: '1st',
+      metadata: { maxContinuousMarks: 60, assessmentType: 'TC' },
+    }),
+    buildAuditLogEntry({
+      id: 'preview-audit-6',
+      timestamp: `${yesterday}T16:20:00.000Z`,
+      action: 'form_fillup.fee_config_saved',
+      category: 'form_fillup',
+      severity: 'warning',
+      actor: adminUser,
+      summary: 'Published official 1st Semester BTEB Form Fill-up fee schedule',
+      targetType: 'form_fillup_fee_config',
+      targetId: 'ff-fee-class-cst-1',
+      targetLabel: '1st Semester Fee Schedule',
+      classId: 'class-cst-1',
+      semester: '1st',
+      metadata: { examFeeTk: 1050, delayFeeTk: 300 },
+    }),
+    buildAuditLogEntry({
+      id: 'preview-audit-7',
+      timestamp: `${yesterday}T14:10:00.000Z`,
+      action: 'mid_exam.marks_saved',
+      category: 'mid_exam',
+      severity: 'info',
+      actor: teacherUser,
+      summary: 'Entered Theory Mid Exam marks for 3 students in 25911 (Full Marks: 30)',
+      targetType: 'mid_exam',
+      targetId: 'mid-cfg-1st__bteb-25911__theory',
+      targetLabel: 'Theory Mid Examination · 25911',
+      subjectId: 'bteb-25911',
+      subjectCode: '25911',
+      part: 'theory',
+      classId: 'class-cst-1',
+      semester: '1st',
+      metadata: { fullMarks: 30, studentsGraded: 3 },
+    }),
+  ];
+
   return {
     currentUser: role === 'admin' ? adminUser : teacherUser,
     users,
@@ -574,5 +695,6 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     midExamMarks,
     classTests,
     classTestMarks,
+    auditLogs,
   };
 }
