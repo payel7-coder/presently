@@ -289,7 +289,7 @@ export const AuthScreen: React.FC = () => {
                   <input
                     type="email"
                     required
-                    placeholder="e.g. payelahmed70@gmail.com"
+                    placeholder="e.g. faculty@institute.edu.bd"
                     value={email}
                     onChange={e => setEmail(e.target.value)}
                     className="w-full h-10 pl-10 pr-3.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"

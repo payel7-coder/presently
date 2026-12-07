@@ -31,6 +31,7 @@ import {
   Subject,
   SubjectAssignment,
   SubjectPart,
+  TeacherScope,
   User,
   UserRole,
 } from '../types/attendance';
@@ -118,6 +119,16 @@ import {
   buildFirestoreErrorInfo,
   OperationType,
 } from '../utils/firestoreErrors';
+import {
+  assessmentTypeToPart,
+  buildContinuousConfigScopeKey,
+  buildContinuousMarkScopeKey,
+  buildPartScopeKey,
+  buildTeacherScopeDocument,
+  chunkScopeValues,
+  haveTeacherScopeArraysChanged,
+  normalizeSubjectPart,
+} from '../utils/scopeLogic';
 import { db, auth } from '../firebase/config';
 import {
   collection,
@@ -382,6 +393,50 @@ const DEMO_USER_IDS = new Set([
 
 const DEV_PREVIEW_TOKEN = 'dev-preview-session';
 
+function subscribeChunkedInQuery<T extends { id: string }>(params: {
+  collectionName: string;
+  field: string;
+  values: readonly string[];
+  onData: (items: T[]) => void;
+  mapItem?: (id: string, raw: Record<string, any>) => T;
+  onError?: (err: unknown) => void;
+}): () => void {
+  const { collectionName, field, values, onData, mapItem, onError } = params;
+  const chunks = chunkScopeValues(values, 30);
+  if (chunks.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const chunkResults = new Map<number, T[]>();
+  const unsubs = chunks.map((chunk, chunkIndex) => {
+    const q = query(collection(db, collectionName), where(field, 'in', chunk));
+    return onSnapshot(
+      q,
+      snapshot => {
+        const items: T[] = [];
+        snapshot.forEach(d => {
+          const raw = d.data() as Record<string, any>;
+          items.push(mapItem ? mapItem(d.id, raw) : ({ id: d.id, ...raw } as T));
+        });
+        chunkResults.set(chunkIndex, items);
+        const merged = new Map<string, T>();
+        chunkResults.forEach(list => {
+          list.forEach(item => merged.set(item.id, item));
+        });
+        onData(Array.from(merged.values()));
+      },
+      err => {
+        onError?.(err);
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach(unsub => unsub());
+  };
+}
+
 const AttendanceContext = createContext<AttendanceContextType | undefined>(undefined);
 
 export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -451,7 +506,10 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(
     () => devPreviewDataRef.current?.auditLogs || []
   );
+  const [teacherScope, setTeacherScope] = useState<TeacherScope | null>(null);
+  const [teacherScopeReady, setTeacherScopeReady] = useState(false);
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
+  const adminReconcileDoneRef = useRef<string | null>(null);
 
   const clearWorkspaceData = useCallback(() => {
     setUsers([]);
@@ -471,6 +529,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setClassTests([]);
     setClassTestMarks([]);
     setAuditLogs([]);
+    setTeacherScope(null);
+    setTeacherScopeReady(false);
+    adminReconcileDoneRef.current = null;
     setIsFirebaseLive(false);
   }, []);
 
@@ -503,7 +564,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     currentUser && (currentUser.role === 'admin' || checkIsRootUser(currentUser))
   );
 
-  // Real-time Firestore Listeners — strictly gated behind verified authentication and scoped by role
+  // Core role-scoped Firestore Listeners (Catalog, Own/Admin Users, Assignments, Form Duties, Audit Logs, TeacherScope)
   useEffect(() => {
     if (isDevPreview) return;
     if (!listenerAuthUserId || !listenerHasToken) {
@@ -514,21 +575,10 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let unsubClasses: () => void;
     let unsubSubjects: () => void;
     let unsubAssignments: () => void;
-    let unsubStudents: () => void;
-    let unsubSessions: () => void;
-    let unsubRecords: () => void;
     let unsubUsers: () => void;
-    let unsubCoursework: () => void;
-    let unsubEvaluations: () => void;
     let unsubFormResp: () => void;
-    let unsubFormFeeConfigs: () => void;
-    let unsubAssessmentConfigs: () => void;
-    let unsubAssessmentMarks: () => void;
-    let unsubMidExamConfigs: () => void;
-    let unsubMidExamMarks: () => void;
-    let unsubClassTests: () => void;
-    let unsubClassTestMarks: () => void;
     let unsubAuditLogs: () => void;
+    let unsubTeacherScope: () => void;
 
     try {
       // 1. Classes listener (only Admins seed missing curriculum defaults)
@@ -582,40 +632,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         err => console.warn('Assignments listener fallback:', err)
       );
 
-      // 4. Students listener
-      unsubStudents = onSnapshot(
-        collection(db, 'students'),
-        snapshot => {
-          const list: Student[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setStudents(list);
-        },
-        err => console.warn('Students listener fallback:', err)
-      );
-
-      // 5. Sessions listener
-      unsubSessions = onSnapshot(
-        collection(db, 'sessions'),
-        snapshot => {
-          const list: AttendanceSession[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setSessions(list);
-        },
-        err => console.warn('Sessions listener fallback:', err)
-      );
-
-      // 6. Records listener
-      unsubRecords = onSnapshot(
-        collection(db, 'records'),
-        snapshot => {
-          const list: AttendanceRecord[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setRecords(list);
-        },
-        err => console.warn('Records listener fallback:', err)
-      );
-
-      // 7. Users listener (Admins read directory; non-admins read only their own user document)
+      // 4. Users listener (Admins read directory; non-admins read only their own user document)
       if (listenerIsAdmin) {
         unsubUsers = onSnapshot(
           collection(db, 'users'),
@@ -640,43 +657,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         );
       }
 
-      // 8. Coursework assignments listener
-      unsubCoursework = onSnapshot(
-        collection(db, 'courseworkAssignments'),
-        snapshot => {
-          const list: CourseworkAssignment[] = [];
-          snapshot.forEach(d => {
-            const data = d.data() as any;
-            list.push({
-              id: d.id,
-              ...data,
-              part: data.part === 'practical' ? 'practical' : 'theory',
-            });
-          });
-          setCourseworkAssignments(list);
-        },
-        err => console.warn('Coursework listener fallback:', err)
-      );
-
-      // 9. Student evaluations listener
-      unsubEvaluations = onSnapshot(
-        collection(db, 'studentEvaluations'),
-        snapshot => {
-          const list: StudentAssignmentEvaluation[] = [];
-          snapshot.forEach(d => {
-            const data = d.data() as any;
-            list.push({
-              id: d.id,
-              ...data,
-              part: data.part === 'practical' ? 'practical' : 'theory',
-            });
-          });
-          setStudentEvaluations(list);
-        },
-        err => console.warn('Evaluations listener fallback:', err)
-      );
-
-      // 10. Form Fill-up responsibilities listener (Admins read all; teachers query only own duties)
+      // 5. Form Fill-up responsibilities listener (Admins read all; teachers query only own duties)
       const formRespSource = listenerIsAdmin
         ? collection(db, 'formFillupResponsibilities')
         : query(
@@ -693,112 +674,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         err => console.warn('Form fill-up responsibilities listener fallback:', err)
       );
 
-      // 11. Form Fill-up fee configs listener
-      unsubFormFeeConfigs = onSnapshot(
-        collection(db, 'formFillupFeeConfigs'),
-        snapshot => {
-          const list: FormFillupFeeConfig[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setFormFillupFeeConfigs(list);
-        },
-        err => console.warn('Form fill-up fee configs listener fallback:', err)
-      );
-
-      // 12. Continuous Assessment Configs listener
-      unsubAssessmentConfigs = onSnapshot(
-        collection(db, 'continuousAssessmentConfigs'),
-        snapshot => {
-          const list: ContinuousAssessmentConfig[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setContinuousAssessmentConfigs(list);
-        },
-        err => console.warn('Continuous assessment configs listener fallback:', err)
-      );
-
-      // 13. Continuous Assessment Marks listener
-      unsubAssessmentMarks = onSnapshot(
-        collection(db, 'continuousAssessmentMarks'),
-        snapshot => {
-          const list: StudentContinuousAssessmentMark[] = [];
-          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-          setContinuousAssessmentMarks(list);
-        },
-        err => console.warn('Continuous assessment marks listener fallback:', err)
-      );
-
-      // 14. Mid Exam Configs listener
-      unsubMidExamConfigs = onSnapshot(
-        collection(db, 'midExamConfigs'),
-        snapshot => {
-          const list: MidExamConfig[] = [];
-          snapshot.forEach(d => {
-            const data = d.data() as any;
-            list.push({
-              id: d.id,
-              ...data,
-              part: data.part === 'practical' ? 'practical' : 'theory',
-            });
-          });
-          setMidExamConfigs(list);
-        },
-        err => console.warn('Mid exam configs listener fallback:', err)
-      );
-
-      // 15. Mid Exam Marks listener
-      unsubMidExamMarks = onSnapshot(
-        collection(db, 'midExamMarks'),
-        snapshot => {
-          const list: StudentMidExamMark[] = [];
-          snapshot.forEach(d => {
-            const data = d.data() as any;
-            list.push({
-              id: d.id,
-              ...data,
-              part: data.part === 'practical' ? 'practical' : 'theory',
-            });
-          });
-          setMidExamMarks(list);
-        },
-        err => console.warn('Mid exam marks listener fallback:', err)
-      );
-
-      // 16. Class Tests listener
-      unsubClassTests = onSnapshot(
-        collection(db, 'classTests'),
-        snapshot => {
-          const list: ClassTest[] = [];
-          snapshot.forEach(d => {
-            const data = d.data() as any;
-            list.push({
-              id: d.id,
-              ...data,
-              part: data.part === 'practical' ? 'practical' : 'theory',
-            });
-          });
-          setClassTests(list);
-        },
-        err => console.warn('Class tests listener fallback:', err)
-      );
-
-      // 17. Class Test Marks listener
-      unsubClassTestMarks = onSnapshot(
-        collection(db, 'classTestMarks'),
-        snapshot => {
-          const list: StudentClassTestMark[] = [];
-          snapshot.forEach(d => {
-            const data = d.data() as any;
-            list.push({
-              id: d.id,
-              ...data,
-              part: data.part === 'practical' ? 'practical' : 'theory',
-            });
-          });
-          setClassTestMarks(list);
-        },
-        err => console.warn('Class test marks listener fallback:', err)
-      );
-
-      // 18. Role-scoped Audit Logs listener (Admins read latest 250; teachers query strictly own actorId)
+      // 6. Role-scoped Audit Logs listener (Admins read latest 250; teachers query strictly own actorId)
       const auditQuery = listenerIsAdmin
         ? query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(250))
         : query(collection(db, 'auditLogs'), where('actorId', '==', listenerAuthUserId));
@@ -821,78 +697,604 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           console.warn('Audit logs listener fallback:', info);
         }
       );
+
+      // 7. Teacher scope projection listener (teachers subscribe to own /teacherScopes/{uid} before querying restricted collections)
+      if (listenerIsAdmin) {
+        setTeacherScope(null);
+        setTeacherScopeReady(true);
+      } else {
+        setTeacherScopeReady(false);
+        unsubTeacherScope = onSnapshot(
+          doc(db, 'teacherScopes', listenerAuthUserId),
+          snap => {
+            if (snap.exists()) {
+              setTeacherScope({ id: snap.id, ...(snap.data() as any) } as TeacherScope);
+            } else {
+              setTeacherScope(null);
+            }
+            setTeacherScopeReady(true);
+          },
+          err => {
+            console.warn('Teacher scope listener fallback:', err);
+            setTeacherScope(null);
+            setTeacherScopeReady(true);
+          }
+        );
+      }
     } catch (e) {
-      console.error('Error mounting Firestore real-time listeners:', e);
+      console.error('Error mounting core Firestore listeners:', e);
     }
 
     return () => {
       unsubClasses?.();
       unsubSubjects?.();
       unsubAssignments?.();
-      unsubStudents?.();
-      unsubSessions?.();
-      unsubRecords?.();
       unsubUsers?.();
-      unsubCoursework?.();
-      unsubEvaluations?.();
       unsubFormResp?.();
-      unsubFormFeeConfigs?.();
-      unsubAssessmentConfigs?.();
-      unsubAssessmentMarks?.();
-      unsubMidExamConfigs?.();
-      unsubMidExamMarks?.();
-      unsubClassTests?.();
-      unsubClassTestMarks?.();
       unsubAuditLogs?.();
+      unsubTeacherScope?.();
     };
   }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, clearWorkspaceData]);
 
-  // 19. Role-scoped Form Fill-up Student Records listener (Admins read all; teachers read only coordinated semesters)
+  // Scoped Listeners Derived From /teacherScopes/{uid} (Admin reads full collections; Teachers strictly query assigned keys)
+  const studentClassScopeKey = listenerIsAdmin
+    ? '__ADMIN__'
+    : teacherScopeReady && teacherScope
+      ? chunkScopeValues(teacherScope.studentClassIds, 30).flat().join('|')
+      : '__PENDING__';
+
   const coordinatedClassKey = listenerIsAdmin
     ? '__ADMIN__'
-    : Array.from(
-        new Set(
-          formFillupResponsibilities
-            .filter(r => r.teacherId === listenerAuthUserId)
-            .map(r => r.classId)
-            .filter(Boolean)
-        )
-      )
-        .sort()
-        .join('|');
+    : teacherScopeReady && teacherScope
+      ? chunkScopeValues(teacherScope.coordinatedClassIds, 30).flat().join('|')
+      : '__PENDING__';
 
+  const subjectPartScopeKey = listenerIsAdmin
+    ? '__ADMIN__'
+    : teacherScopeReady && teacherScope
+      ? chunkScopeValues(teacherScope.subjectPartKeys, 30).flat().join('|')
+      : '__PENDING__';
+
+  const partScopeKey = listenerIsAdmin
+    ? '__ADMIN__'
+    : teacherScopeReady && teacherScope
+      ? chunkScopeValues(teacherScope.partKeys, 30).flat().join('|')
+      : '__PENDING__';
+
+  // Scoped Students listener
   useEffect(() => {
     if (isDevPreview) return;
     if (!listenerAuthUserId || !listenerHasToken) {
+      setStudents([]);
+      return;
+    }
+    if (studentClassScopeKey === '__PENDING__') {
+      setStudents([]);
+      return;
+    }
+    if (listenerIsAdmin) {
+      const unsub = onSnapshot(
+        collection(db, 'students'),
+        snapshot => {
+          const list: Student[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setStudents(list);
+        },
+        err => console.warn('Students listener fallback:', err)
+      );
+      return () => unsub();
+    }
+
+    const classIds = studentClassScopeKey.split('|').filter(Boolean);
+    return subscribeChunkedInQuery<Student>({
+      collectionName: 'students',
+      field: 'classId',
+      values: classIds,
+      onData: setStudents,
+      onError: err => console.warn('Scoped students listener fallback:', err),
+    });
+  }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, studentClassScopeKey]);
+
+  // Scoped Form Fill-up Fee Configs & Student Records listeners
+  useEffect(() => {
+    if (isDevPreview) return;
+    if (!listenerAuthUserId || !listenerHasToken || coordinatedClassKey === '__PENDING__') {
+      setFormFillupFeeConfigs([]);
       setFormFillupRecords([]);
       return;
     }
-    if (!listenerIsAdmin && !coordinatedClassKey) {
-      setFormFillupRecords([]);
-      return;
+
+    if (listenerIsAdmin) {
+      const unsubFees = onSnapshot(
+        collection(db, 'formFillupFeeConfigs'),
+        snapshot => {
+          const list: FormFillupFeeConfig[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setFormFillupFeeConfigs(list);
+        },
+        err => console.warn('Form fill-up fee configs listener fallback:', err)
+      );
+      const unsubRecords = onSnapshot(
+        collection(db, 'formFillupRecords'),
+        snapshot => {
+          const list: FormFillupStudentRecord[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setFormFillupRecords(list);
+        },
+        err => console.warn('Form fill-up records listener fallback:', err)
+      );
+      return () => {
+        unsubFees();
+        unsubRecords();
+      };
     }
 
-    const coordinatedClassIds = coordinatedClassKey
-      .split('|')
-      .filter(Boolean)
-      .slice(0, 30);
-
-    const formRecordsSource = listenerIsAdmin
-      ? collection(db, 'formFillupRecords')
-      : query(collection(db, 'formFillupRecords'), where('classId', 'in', coordinatedClassIds));
-
-    const unsubFormRecords = onSnapshot(
-      formRecordsSource,
-      snapshot => {
-        const list: FormFillupStudentRecord[] = [];
-        snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
-        setFormFillupRecords(list);
-      },
-      err => console.warn('Form fill-up records listener fallback:', err)
-    );
-
-    return () => unsubFormRecords();
+    const coordinatedClassIds = coordinatedClassKey.split('|').filter(Boolean);
+    const unsubFees = subscribeChunkedInQuery<FormFillupFeeConfig>({
+      collectionName: 'formFillupFeeConfigs',
+      field: 'classId',
+      values: coordinatedClassIds,
+      onData: setFormFillupFeeConfigs,
+      onError: err => console.warn('Scoped form fill-up fee configs listener fallback:', err),
+    });
+    const unsubRecords = subscribeChunkedInQuery<FormFillupStudentRecord>({
+      collectionName: 'formFillupRecords',
+      field: 'classId',
+      values: coordinatedClassIds,
+      onData: setFormFillupRecords,
+      onError: err => console.warn('Scoped form fill-up records listener fallback:', err),
+    });
+    return () => {
+      unsubFees();
+      unsubRecords();
+    };
   }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, coordinatedClassKey]);
+
+  // Scoped Continuous Assessment Configs listener
+  useEffect(() => {
+    if (isDevPreview) return;
+    if (!listenerAuthUserId || !listenerHasToken || subjectPartScopeKey === '__PENDING__') {
+      setContinuousAssessmentConfigs([]);
+      return;
+    }
+    if (listenerIsAdmin) {
+      const unsub = onSnapshot(
+        collection(db, 'continuousAssessmentConfigs'),
+        snapshot => {
+          const list: ContinuousAssessmentConfig[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setContinuousAssessmentConfigs(list);
+        },
+        err => console.warn('Continuous assessment configs listener fallback:', err)
+      );
+      return () => unsub();
+    }
+
+    const keys = subjectPartScopeKey.split('|').filter(Boolean);
+    return subscribeChunkedInQuery<ContinuousAssessmentConfig>({
+      collectionName: 'continuousAssessmentConfigs',
+      field: 'scopeKey',
+      values: keys,
+      onData: setContinuousAssessmentConfigs,
+      onError: err => console.warn('Scoped continuous assessment configs listener fallback:', err),
+    });
+  }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, subjectPartScopeKey]);
+
+  // Scoped Part-Level Academic Collections (sessions, records, coursework, evaluations, CA marks, mid exam, class tests)
+  useEffect(() => {
+    if (isDevPreview) return;
+    if (!listenerAuthUserId || !listenerHasToken || partScopeKey === '__PENDING__') {
+      setSessions([]);
+      setRecords([]);
+      setCourseworkAssignments([]);
+      setStudentEvaluations([]);
+      setContinuousAssessmentMarks([]);
+      setMidExamConfigs([]);
+      setMidExamMarks([]);
+      setClassTests([]);
+      setClassTestMarks([]);
+      return;
+    }
+
+    const normalizePartMapper = <T extends { id: string; part?: SubjectPart }>(
+      id: string,
+      raw: Record<string, any>
+    ): T =>
+      ({
+        id,
+        ...raw,
+        part: raw.part === 'practical' ? 'practical' : 'theory',
+      } as T);
+
+    if (listenerIsAdmin) {
+      const unsubSessions = onSnapshot(
+        collection(db, 'sessions'),
+        snapshot => {
+          const list: AttendanceSession[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setSessions(list);
+        },
+        err => console.warn('Sessions listener fallback:', err)
+      );
+      const unsubRecords = onSnapshot(
+        collection(db, 'records'),
+        snapshot => {
+          const list: AttendanceRecord[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setRecords(list);
+        },
+        err => console.warn('Records listener fallback:', err)
+      );
+      const unsubCoursework = onSnapshot(
+        collection(db, 'courseworkAssignments'),
+        snapshot => {
+          const list: CourseworkAssignment[] = [];
+          snapshot.forEach(d => list.push(normalizePartMapper<CourseworkAssignment>(d.id, d.data() as any)));
+          setCourseworkAssignments(list);
+        },
+        err => console.warn('Coursework listener fallback:', err)
+      );
+      const unsubEvaluations = onSnapshot(
+        collection(db, 'studentEvaluations'),
+        snapshot => {
+          const list: StudentAssignmentEvaluation[] = [];
+          snapshot.forEach(d => list.push(normalizePartMapper<StudentAssignmentEvaluation>(d.id, d.data() as any)));
+          setStudentEvaluations(list);
+        },
+        err => console.warn('Evaluations listener fallback:', err)
+      );
+      const unsubAssessmentMarks = onSnapshot(
+        collection(db, 'continuousAssessmentMarks'),
+        snapshot => {
+          const list: StudentContinuousAssessmentMark[] = [];
+          snapshot.forEach(d => list.push({ id: d.id, ...(d.data() as any) }));
+          setContinuousAssessmentMarks(list);
+        },
+        err => console.warn('Continuous assessment marks listener fallback:', err)
+      );
+      const unsubMidExamConfigs = onSnapshot(
+        collection(db, 'midExamConfigs'),
+        snapshot => {
+          const list: MidExamConfig[] = [];
+          snapshot.forEach(d => list.push(normalizePartMapper<MidExamConfig>(d.id, d.data() as any)));
+          setMidExamConfigs(list);
+        },
+        err => console.warn('Mid exam configs listener fallback:', err)
+      );
+      const unsubMidExamMarks = onSnapshot(
+        collection(db, 'midExamMarks'),
+        snapshot => {
+          const list: StudentMidExamMark[] = [];
+          snapshot.forEach(d => list.push(normalizePartMapper<StudentMidExamMark>(d.id, d.data() as any)));
+          setMidExamMarks(list);
+        },
+        err => console.warn('Mid exam marks listener fallback:', err)
+      );
+      const unsubClassTests = onSnapshot(
+        collection(db, 'classTests'),
+        snapshot => {
+          const list: ClassTest[] = [];
+          snapshot.forEach(d => list.push(normalizePartMapper<ClassTest>(d.id, d.data() as any)));
+          setClassTests(list);
+        },
+        err => console.warn('Class tests listener fallback:', err)
+      );
+      const unsubClassTestMarks = onSnapshot(
+        collection(db, 'classTestMarks'),
+        snapshot => {
+          const list: StudentClassTestMark[] = [];
+          snapshot.forEach(d => list.push(normalizePartMapper<StudentClassTestMark>(d.id, d.data() as any)));
+          setClassTestMarks(list);
+        },
+        err => console.warn('Class test marks listener fallback:', err)
+      );
+      return () => {
+        unsubSessions();
+        unsubRecords();
+        unsubCoursework();
+        unsubEvaluations();
+        unsubAssessmentMarks();
+        unsubMidExamConfigs();
+        unsubMidExamMarks();
+        unsubClassTests();
+        unsubClassTestMarks();
+      };
+    }
+
+    const keys = partScopeKey.split('|').filter(Boolean);
+    const unsubSessions = subscribeChunkedInQuery<AttendanceSession>({
+      collectionName: 'sessions',
+      field: 'scopeKey',
+      values: keys,
+      onData: setSessions,
+      onError: err => console.warn('Scoped sessions listener fallback:', err),
+    });
+    const unsubRecords = subscribeChunkedInQuery<AttendanceRecord>({
+      collectionName: 'records',
+      field: 'scopeKey',
+      values: keys,
+      onData: setRecords,
+      onError: err => console.warn('Scoped records listener fallback:', err),
+    });
+    const unsubCoursework = subscribeChunkedInQuery<CourseworkAssignment>({
+      collectionName: 'courseworkAssignments',
+      field: 'scopeKey',
+      values: keys,
+      mapItem: normalizePartMapper,
+      onData: setCourseworkAssignments,
+      onError: err => console.warn('Scoped coursework listener fallback:', err),
+    });
+    const unsubEvaluations = subscribeChunkedInQuery<StudentAssignmentEvaluation>({
+      collectionName: 'studentEvaluations',
+      field: 'scopeKey',
+      values: keys,
+      mapItem: normalizePartMapper,
+      onData: setStudentEvaluations,
+      onError: err => console.warn('Scoped evaluations listener fallback:', err),
+    });
+    const unsubAssessmentMarks = subscribeChunkedInQuery<StudentContinuousAssessmentMark>({
+      collectionName: 'continuousAssessmentMarks',
+      field: 'scopeKey',
+      values: keys,
+      onData: setContinuousAssessmentMarks,
+      onError: err => console.warn('Scoped continuous assessment marks listener fallback:', err),
+    });
+    const unsubMidExamConfigs = subscribeChunkedInQuery<MidExamConfig>({
+      collectionName: 'midExamConfigs',
+      field: 'scopeKey',
+      values: keys,
+      mapItem: normalizePartMapper,
+      onData: setMidExamConfigs,
+      onError: err => console.warn('Scoped mid exam configs listener fallback:', err),
+    });
+    const unsubMidExamMarks = subscribeChunkedInQuery<StudentMidExamMark>({
+      collectionName: 'midExamMarks',
+      field: 'scopeKey',
+      values: keys,
+      mapItem: normalizePartMapper,
+      onData: setMidExamMarks,
+      onError: err => console.warn('Scoped mid exam marks listener fallback:', err),
+    });
+    const unsubClassTests = subscribeChunkedInQuery<ClassTest>({
+      collectionName: 'classTests',
+      field: 'scopeKey',
+      values: keys,
+      mapItem: normalizePartMapper,
+      onData: setClassTests,
+      onError: err => console.warn('Scoped class tests listener fallback:', err),
+    });
+    const unsubClassTestMarks = subscribeChunkedInQuery<StudentClassTestMark>({
+      collectionName: 'classTestMarks',
+      field: 'scopeKey',
+      values: keys,
+      mapItem: normalizePartMapper,
+      onData: setClassTestMarks,
+      onError: err => console.warn('Scoped class test marks listener fallback:', err),
+    });
+
+    return () => {
+      unsubSessions();
+      unsubRecords();
+      unsubCoursework();
+      unsubEvaluations();
+      unsubAssessmentMarks();
+      unsubMidExamConfigs();
+      unsubMidExamMarks();
+      unsubClassTests();
+      unsubClassTestMarks();
+    };
+  }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, partScopeKey]);
+
+  // Idempotent Admin-only reconciliation: maintains /teacherScopes/{teacherId} and backfills missing scopeKey fields
+  useEffect(() => {
+    if (isDevPreview || !listenerIsAdmin || !listenerAuthUserId || !listenerHasToken || !isFirebaseLive) {
+      return;
+    }
+    if (adminReconcileDoneRef.current === listenerAuthUserId) {
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      if (adminReconcileDoneRef.current === listenerAuthUserId) return;
+      adminReconcileDoneRef.current = listenerAuthUserId;
+
+      try {
+        const nowIso = new Date().toISOString();
+        const adminLabel = currentUser?.email || currentUser?.name || 'Admin';
+
+        // 1. Reconcile /teacherScopes documents against approved teachers + active assignments/duties
+        const existingScopesSnap = await getDocs(collection(db, 'teacherScopes'));
+        const existingScopesMap = new Map<string, TeacherScope>();
+        existingScopesSnap.forEach(d => {
+          existingScopesMap.set(d.id, { id: d.id, ...(d.data() as any) } as TeacherScope);
+        });
+
+        const approvedTeacherIds = new Set<string>(
+          users
+            .filter(u => u.role === 'teacher' && resolveUserApprovalStatus(u) === 'approved')
+            .map(u => u.id)
+        );
+        assignments.forEach(a => a.teacherId && approvedTeacherIds.add(a.teacherId));
+        formFillupResponsibilities.forEach(r => r.teacherId && approvedTeacherIds.add(r.teacherId));
+
+        const scopeWrites: TeacherScope[] = [];
+        approvedTeacherIds.forEach(tid => {
+          const nextScope = buildTeacherScopeDocument({
+            teacherId: tid,
+            assignments,
+            formFillupResponsibilities,
+            updatedAt: nowIso,
+            updatedBy: adminLabel,
+          });
+          if (haveTeacherScopeArraysChanged(existingScopesMap.get(tid), nextScope)) {
+            scopeWrites.push(nextScope);
+          }
+        });
+
+        const scopeDeletes: string[] = [];
+        existingScopesMap.forEach((_, tid) => {
+          if (!approvedTeacherIds.has(tid)) {
+            scopeDeletes.push(tid);
+          }
+        });
+
+        if (scopeWrites.length > 0 || scopeDeletes.length > 0) {
+          const ops: Array<{ type: 'set'; doc: TeacherScope } | { type: 'delete'; id: string }> = [
+            ...scopeWrites.map(docItem => ({ type: 'set' as const, doc: docItem })),
+            ...scopeDeletes.map(id => ({ type: 'delete' as const, id })),
+          ];
+          for (let i = 0; i < ops.length; i += 400) {
+            const batch = writeBatch(db);
+            ops.slice(i, i + 400).forEach(op => {
+              if (op.type === 'set') {
+                const clean: Record<string, unknown> = { ...op.doc };
+                Object.keys(clean).forEach(k => clean[k] === undefined && delete clean[k]);
+                batch.set(doc(db, 'teacherScopes', op.doc.id), clean);
+              } else {
+                batch.delete(doc(db, 'teacherScopes', op.id));
+              }
+            });
+            await batch.commit();
+          }
+        }
+
+        // 2. Backfill missing or stale scopeKey fields on legacy documents (sessions before records)
+        const docPatches: Array<{ col: string; id: string; data: Record<string, unknown> }> = [];
+        const sessionLookup = new Map<string, AttendanceSession>();
+
+        sessions.forEach(s => {
+          const part = normalizeSubjectPart(s.part);
+          const expectedKey = buildPartScopeKey(s.subjectId, s.classId, part);
+          sessionLookup.set(s.id, s);
+          if (s.scopeKey !== expectedKey || s.part !== part) {
+            docPatches.push({
+              col: 'sessions',
+              id: s.id,
+              data: { part, scopeKey: expectedKey },
+            });
+          }
+        });
+
+        records.forEach(r => {
+          const parentSession = sessionLookup.get(r.sessionId);
+          if (!parentSession) return;
+          const part = normalizeSubjectPart(parentSession.part);
+          const expectedKey = buildPartScopeKey(parentSession.subjectId, parentSession.classId, part);
+          if (
+            r.scopeKey !== expectedKey ||
+            r.subjectId !== parentSession.subjectId ||
+            r.classId !== parentSession.classId ||
+            r.part !== part
+          ) {
+            docPatches.push({
+              col: 'records',
+              id: r.id,
+              data: {
+                subjectId: parentSession.subjectId,
+                classId: parentSession.classId,
+                part,
+                scopeKey: expectedKey,
+              },
+            });
+          }
+        });
+
+        courseworkAssignments.forEach(cw => {
+          const part = normalizeSubjectPart(cw.part);
+          const expectedKey = buildPartScopeKey(cw.subjectId, cw.classId, part);
+          if (cw.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'courseworkAssignments', id: cw.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        studentEvaluations.forEach(ev => {
+          const part = normalizeSubjectPart(ev.part);
+          const expectedKey = buildPartScopeKey(ev.subjectId, ev.classId, part);
+          if (ev.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'studentEvaluations', id: ev.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        continuousAssessmentConfigs.forEach(cfg => {
+          const expectedKey = buildContinuousConfigScopeKey(cfg.subjectId, cfg.assessmentType);
+          if (cfg.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'continuousAssessmentConfigs', id: cfg.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        continuousAssessmentMarks.forEach(mark => {
+          const expectedKey = buildContinuousMarkScopeKey(mark.subjectId, mark.classId, mark.assessmentType);
+          if (mark.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'continuousAssessmentMarks', id: mark.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        midExamConfigs.forEach(cfg => {
+          const part = normalizeSubjectPart(cfg.part);
+          const expectedKey = buildPartScopeKey(cfg.subjectId, cfg.classId, part);
+          if (cfg.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'midExamConfigs', id: cfg.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        midExamMarks.forEach(mark => {
+          const part = normalizeSubjectPart(mark.part);
+          const expectedKey = buildPartScopeKey(mark.subjectId, mark.classId, part);
+          if (mark.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'midExamMarks', id: mark.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        classTests.forEach(ct => {
+          const part = normalizeSubjectPart(ct.part);
+          const expectedKey = buildPartScopeKey(ct.subjectId, ct.classId, part);
+          if (ct.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'classTests', id: ct.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        classTestMarks.forEach(mark => {
+          const part = normalizeSubjectPart(mark.part);
+          const expectedKey = buildPartScopeKey(mark.subjectId, mark.classId, part);
+          if (mark.scopeKey !== expectedKey) {
+            docPatches.push({ col: 'classTestMarks', id: mark.id, data: { scopeKey: expectedKey } });
+          }
+        });
+
+        for (let i = 0; i < docPatches.length; i += 400) {
+          const batch = writeBatch(db);
+          docPatches.slice(i, i + 400).forEach(patch => {
+            batch.set(doc(db, patch.col, patch.id), patch.data, { merge: true });
+          });
+          await batch.commit();
+        }
+      } catch (err) {
+        console.warn('Admin scope reconciliation skipped:', err);
+      }
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    isDevPreview,
+    listenerIsAdmin,
+    listenerAuthUserId,
+    listenerHasToken,
+    isFirebaseLive,
+    currentUser,
+    users,
+    assignments,
+    formFillupResponsibilities,
+    sessions,
+    records,
+    courseworkAssignments,
+    studentEvaluations,
+    continuousAssessmentConfigs,
+    continuousAssessmentMarks,
+    midExamConfigs,
+    midExamMarks,
+    classTests,
+    classTestMarks,
+  ]);
 
   const setAccessToken = (token: string | null) => {
     accessTokenRef.current = token;
@@ -1620,8 +2022,18 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       const cleanUser: any = { ...newTeacher };
       Object.keys(cleanUser).forEach(k => cleanUser[k] === undefined && delete cleanUser[k]);
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', newTeacher.id), cleanUser);
+      const initialScope = buildTeacherScopeDocument({
+        teacherId: newTeacher.id,
+        assignments,
+        formFillupResponsibilities,
+        updatedAt: now,
+        updatedBy: currentUser?.email || currentUser?.name || 'Admin',
+      });
+      batch.set(doc(db, 'teacherScopes', newTeacher.id), initialScope);
       await Promise.race([
-        setDoc(doc(db, 'users', newTeacher.id), cleanUser),
+        batch.commit(),
         new Promise<void>(resolve => setTimeout(resolve, 1500)),
       ]);
     } catch (e) {
@@ -1656,14 +2068,20 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const teacherAssignments = assignments.filter(a => a.teacherId === teacherId);
+    const teacherFormResps = formFillupResponsibilities.filter(r => r.teacherId === teacherId);
     setUsers(prev => prev.filter(u => u.id !== teacherId));
     setAssignments(prev => prev.filter(a => a.teacherId !== teacherId));
+    setFormFillupResponsibilities(prev => prev.filter(r => r.teacherId !== teacherId));
 
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'users', teacherId));
+      batch.delete(doc(db, 'teacherScopes', teacherId));
       teacherAssignments.forEach(a => {
         batch.delete(doc(db, 'assignments', a.id));
+      });
+      teacherFormResps.forEach(r => {
+        batch.delete(doc(db, 'formFillupResponsibilities', r.id));
       });
       await Promise.race([
         batch.commit(),
@@ -1735,6 +2153,20 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const idsToUpdate = matchingUsers.length > 0 ? matchingUsers.map(u => u.id) : [userId];
       idsToUpdate.forEach(id => {
         batch.set(doc(db, 'users', id), patch, { merge: true });
+        if (nextRole === 'teacher') {
+          batch.set(
+            doc(db, 'teacherScopes', id),
+            buildTeacherScopeDocument({
+              teacherId: id,
+              assignments,
+              formFillupResponsibilities,
+              updatedAt: nowIso,
+              updatedBy: roleUpdatedBy,
+            })
+          );
+        } else {
+          batch.delete(doc(db, 'teacherScopes', id));
+        }
       });
       await Promise.race([
         batch.commit(),
@@ -1776,17 +2208,31 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     );
 
     try {
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'users', userId),
+        {
+          role: resolvedRole,
+          approvalStatus: 'approved',
+          approvedAt,
+          approvedBy,
+        },
+        { merge: true }
+      );
+      if (resolvedRole === 'teacher') {
+        batch.set(
+          doc(db, 'teacherScopes', userId),
+          buildTeacherScopeDocument({
+            teacherId: userId,
+            assignments,
+            formFillupResponsibilities,
+            updatedAt: approvedAt,
+            updatedBy: approvedBy,
+          })
+        );
+      }
       await Promise.race([
-        setDoc(
-          doc(db, 'users', userId),
-          {
-            role: resolvedRole,
-            approvalStatus: 'approved',
-            approvedAt,
-            approvedBy,
-          },
-          { merge: true }
-        ),
+        batch.commit(),
         new Promise<void>(resolve => setTimeout(resolve, 1500)),
       ]);
     } catch (e) {
@@ -1818,8 +2264,11 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (removeRecord) {
       setUsers(prev => prev.filter(u => u.id !== userId));
       try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'users', userId));
+        batch.delete(doc(db, 'teacherScopes', userId));
         await Promise.race([
-          deleteDoc(doc(db, 'users', userId)),
+          batch.commit(),
           new Promise<void>(resolve => setTimeout(resolve, 1500)),
         ]);
       } catch (e) {
@@ -1898,22 +2347,45 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
 
     const replacedAssignments = assignments.filter(
-      a => a.subjectId === subjectId && a.classId === classId && (a.part || 'theory') === part && a.id !== deterministicId
+      a => a.subjectId === subjectId && a.classId === classId && (a.part || 'theory') === part
     );
-
-    setAssignments(prev => {
-      const filtered = prev.filter(
+    const nextAssignments = [
+      ...assignments.filter(
         a => !(a.subjectId === subjectId && a.classId === classId && (a.part || 'theory') === part)
-      );
-      return [...filtered, newAsg];
-    });
+      ),
+      newAsg,
+    ];
+
+    setAssignments(nextAssignments);
 
     try {
       const batch = writeBatch(db);
-      replacedAssignments.forEach(oldAsg => {
-        batch.delete(doc(db, 'assignments', oldAsg.id));
-      });
+      replacedAssignments
+        .filter(oldAsg => oldAsg.id !== deterministicId)
+        .forEach(oldAsg => {
+          batch.delete(doc(db, 'assignments', oldAsg.id));
+        });
       batch.set(doc(db, 'assignments', newAsg.id), newAsg);
+
+      const affectedTeachers = new Set<string>([
+        teacherId,
+        ...replacedAssignments.map(a => a.teacherId).filter(Boolean),
+      ]);
+      const nowIso = new Date().toISOString();
+      const updatedBy = currentUser?.email || currentUser?.name || 'Admin';
+      affectedTeachers.forEach(tid => {
+        batch.set(
+          doc(db, 'teacherScopes', tid),
+          buildTeacherScopeDocument({
+            teacherId: tid,
+            assignments: nextAssignments,
+            formFillupResponsibilities,
+            updatedAt: nowIso,
+            updatedBy,
+          })
+        );
+      });
+
       await batch.commit();
     } catch (e) {
       console.warn('Firestore assignment sync error:', e);
@@ -1944,9 +2416,24 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       throw new Error('Access Denied: Only Administrators can remove subject assignments.');
     }
     const targetAsg = assignments.find(a => a.id === assignmentId);
-    setAssignments(prev => prev.filter(a => a.id !== assignmentId));
+    const nextAssignments = assignments.filter(a => a.id !== assignmentId);
+    setAssignments(nextAssignments);
     try {
-      await deleteDoc(doc(db, 'assignments', assignmentId));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'assignments', assignmentId));
+      if (targetAsg?.teacherId) {
+        batch.set(
+          doc(db, 'teacherScopes', targetAsg.teacherId),
+          buildTeacherScopeDocument({
+            teacherId: targetAsg.teacherId,
+            assignments: nextAssignments,
+            formFillupResponsibilities,
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser?.email || currentUser?.name || 'Admin',
+          })
+        );
+      }
+      await batch.commit();
     } catch (e) {
       console.warn('Firestore unassign sync error:', e);
     }
@@ -2523,6 +3010,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       subjectId: input.subjectId,
       classId: input.classId,
       part: input.part,
+      scopeKey: buildPartScopeKey(input.subjectId, input.classId, input.part),
       teacherId: currentUser.id,
       assignedDate: input.assignedDate,
       dueDate: input.dueDate,
@@ -2570,14 +3058,13 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (!target) return;
 
     if (!isAdmin) {
-      const hasAccess =
-        target.teacherId === currentUser.id ||
-        assignments.some(
-          a =>
-            a.teacherId === currentUser.id &&
-            a.subjectId === target.subjectId &&
-            (a.part || 'theory') === target.part
-        );
+      const hasAccess = assignments.some(
+        a =>
+          a.teacherId === currentUser.id &&
+          a.subjectId === target.subjectId &&
+          a.classId === target.classId &&
+          (a.part || 'theory') === target.part
+      );
       if (!hasAccess) {
         throw new Error('Access Denied: You cannot delete an assignment from an unassigned course.');
       }
@@ -2636,14 +3123,13 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     if (!isAdmin) {
-      const hasAccess =
-        coursework.teacherId === currentUser.id ||
-        assignments.some(
-          a =>
-            a.teacherId === currentUser.id &&
-            a.subjectId === coursework.subjectId &&
-            (a.part || 'theory') === coursework.part
-        );
+      const hasAccess = assignments.some(
+        a =>
+          a.teacherId === currentUser.id &&
+          a.subjectId === coursework.subjectId &&
+          a.classId === coursework.classId &&
+          (a.part || 'theory') === coursework.part
+      );
       if (!hasAccess) {
         throw new Error('Access Denied: You can only evaluate students in your assigned courses.');
       }
@@ -2657,6 +3143,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const nowIso = new Date().toISOString();
+    const evalScopeKey = buildPartScopeKey(coursework.subjectId, coursework.classId, coursework.part);
     const updatedEvaluations: StudentAssignmentEvaluation[] = entries.map(entry => {
       const evalId = `eval-${courseworkId}-${entry.studentId}`;
       const existingEval = studentEvaluations.find(ev => ev.id === evalId);
@@ -2678,6 +3165,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         subjectId: coursework.subjectId,
         classId: coursework.classId,
         part: coursework.part,
+        scopeKey: evalScopeKey,
         status: entry.status,
         marksObtained: hasNumericMark ? Number(entry.marksObtained) : null,
         evaluatedBy: currentUser.email || currentUser.name,
@@ -2757,18 +3245,41 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
 
     const replaced = formFillupResponsibilities.filter(
-      r => (r.classId === classId || r.semester === semester) && r.id !== respId
+      r => (r.classId === classId || r.semester === semester)
     );
-
-    setFormFillupResponsibilities(prev => [
-      ...prev.filter(r => r.classId !== classId && r.id !== respId),
+    const nextFormResps = [
+      ...formFillupResponsibilities.filter(r => r.classId !== classId && r.id !== respId),
       newResp,
-    ]);
+    ];
+
+    setFormFillupResponsibilities(nextFormResps);
 
     try {
       const batch = writeBatch(db);
-      replaced.forEach(oldItem => batch.delete(doc(db, 'formFillupResponsibilities', oldItem.id)));
+      replaced
+        .filter(oldItem => oldItem.id !== respId)
+        .forEach(oldItem => batch.delete(doc(db, 'formFillupResponsibilities', oldItem.id)));
       batch.set(doc(db, 'formFillupResponsibilities', newResp.id), newResp);
+
+      const affectedTeachers = new Set<string>([
+        teacherId,
+        ...replaced.map(r => r.teacherId).filter(Boolean),
+      ]);
+      const nowIso = new Date().toISOString();
+      const updatedBy = currentUser?.email || currentUser?.name || 'Admin';
+      affectedTeachers.forEach(tid => {
+        batch.set(
+          doc(db, 'teacherScopes', tid),
+          buildTeacherScopeDocument({
+            teacherId: tid,
+            assignments,
+            formFillupResponsibilities: nextFormResps,
+            updatedAt: nowIso,
+            updatedBy,
+          })
+        );
+      });
+
       await batch.commit();
     } catch (e) {
       console.warn('Firestore assignFormFillupCoordinator sync:', e);
@@ -2795,9 +3306,24 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const targetResp = formFillupResponsibilities.find(r => r.id === responsibilityId);
-    setFormFillupResponsibilities(prev => prev.filter(r => r.id !== responsibilityId));
+    const nextFormResps = formFillupResponsibilities.filter(r => r.id !== responsibilityId);
+    setFormFillupResponsibilities(nextFormResps);
     try {
-      await deleteDoc(doc(db, 'formFillupResponsibilities', responsibilityId));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'formFillupResponsibilities', responsibilityId));
+      if (targetResp?.teacherId) {
+        batch.set(
+          doc(db, 'teacherScopes', targetResp.teacherId),
+          buildTeacherScopeDocument({
+            teacherId: targetResp.teacherId,
+            assignments,
+            formFillupResponsibilities: nextFormResps,
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser?.email || currentUser?.name || 'Admin',
+          })
+        );
+      }
+      await batch.commit();
     } catch (e) {
       console.warn('Firestore unassignFormFillupCoordinator sync:', e);
     }
@@ -3049,6 +3575,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       subjectId: input.subjectId,
       subjectCode: input.subjectCode,
       assessmentType: input.assessmentType,
+      scopeKey: buildContinuousConfigScopeKey(input.subjectId, input.assessmentType),
       maxContinuousMarks: Number(input.maxContinuousMarks),
       components: {
         attendance: { ...input.components.attendance },
@@ -3201,6 +3728,12 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const nowIso = new Date().toISOString();
     const actorLabel = currentUser.email || currentUser.name || 'Faculty';
 
+    const caMarkScopeKey = buildContinuousMarkScopeKey(
+      params.subjectId,
+      params.classId,
+      params.assessmentType
+    );
+
     const savedMarks: StudentContinuousAssessmentMark[] = params.entries.map(entry => {
       const resolvedCtScore = Number(entry.classTestScore) || 0;
       const resolvedCtMax = Number(entry.classTestMax) || ctCfg.maxMarks || 20;
@@ -3229,6 +3762,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         classId: params.classId,
         studentId: entry.studentId,
         assessmentType: params.assessmentType,
+        scopeKey: caMarkScopeKey,
         attendanceScore: Number(entry.attendanceScore) || 0,
         attendanceMax: Number(entry.attendanceMax) || activeConfig.components.attendance.maxMarks,
         assignmentsScore: Number(entry.assignmentsScore) || 0,
@@ -3349,6 +3883,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       subjectCode: input.subjectCode,
       classId: input.classId,
       part: input.part,
+      scopeKey: buildPartScopeKey(input.subjectId, input.classId, input.part),
       examTitle: input.examTitle.trim(),
       examDate: input.examDate.trim(),
       fullMarks: Number(input.fullMarks),
@@ -3454,6 +3989,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const nowIso = new Date().toISOString();
     const actorLabel = currentUser.email || currentUser.name || 'Faculty';
 
+    const midMarkScopeKey = buildPartScopeKey(params.subjectId, params.classId, params.part);
     const savedMarks: StudentMidExamMark[] = params.entries.map(entry => {
       const resolvedMark =
         entry.status === 'absent'
@@ -3472,6 +4008,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         subjectCode: subject.code,
         classId: params.classId,
         part: params.part,
+        scopeKey: midMarkScopeKey,
         studentId: entry.studentId,
         status: entry.status,
         marksObtained: resolvedMark,
@@ -3577,6 +4114,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       subjectCode: input.subjectCode,
       classId: input.classId,
       part: input.part,
+      scopeKey: buildPartScopeKey(input.subjectId, input.classId, input.part),
       title: input.title.trim(),
       testDate: input.testDate.trim(),
       fullMarks: Number(input.fullMarks),
@@ -3714,6 +4252,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const nowIso = new Date().toISOString();
     const actorLabel = currentUser.email || currentUser.name || 'Faculty';
 
+    const ctMarkScopeKey = buildPartScopeKey(ct.subjectId, ct.classId, ct.part);
     const savedMarks: StudentClassTestMark[] = params.entries.map(entry => {
       const resolvedMark =
         entry.status === 'absent'
@@ -3733,6 +4272,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         subjectCode: ct.subjectCode,
         classId: ct.classId,
         part: ct.part,
+        scopeKey: ctMarkScopeKey,
         studentId: entry.studentId,
         status: entry.status,
         marksObtained: resolvedMark,
@@ -3836,6 +4376,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         'records',
         'students',
         'assignments',
+        'teacherScopes',
         'courseworkAssignments',
         'studentEvaluations',
         'formFillupResponsibilities',
@@ -3851,9 +4392,11 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       for (const col of collectionsToWipe) {
         const snap = await getDocs(collection(db, col));
         if (!snap.empty) {
-          const batch = writeBatch(db);
-          snap.forEach(d => batch.delete(doc(db, col, d.id)));
-          await batch.commit();
+          for (let i = 0; i < snap.docs.length; i += 400) {
+            const batch = writeBatch(db);
+            snap.docs.slice(i, i + 400).forEach(d => batch.delete(doc(db, col, d.id)));
+            await batch.commit();
+          }
         }
       }
 

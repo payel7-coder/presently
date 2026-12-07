@@ -16,8 +16,19 @@ import {
 
 const VALID_USER_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 
-function isPrimaryAdminEmail(email?: string | null): boolean {
+export function isPrimaryAdminEmail(email?: string | null): boolean {
   return Boolean(email && email.trim().toLowerCase() === 'payelahmed70@gmail.com');
+}
+
+export function isRootAdminUser(
+  user?: Pick<PublicAuthUser, 'email' | 'role' | 'approvalStatus'> | null
+): boolean {
+  return Boolean(
+    user &&
+      user.role === 'admin' &&
+      user.approvalStatus === 'approved' &&
+      isPrimaryAdminEmail(user.email)
+  );
 }
 
 function sanitizeProvidedUserId(rawId?: unknown): string | undefined {
@@ -395,23 +406,56 @@ export class PasswordResetService {
       .run(nowMs, sessionId);
   }
 
-  public adminSyncDirectoryUser(input: {
-    id: string;
-    email: string;
-    name: string;
-    role: 'admin' | 'teacher';
-    approvalStatus: 'approved' | 'pending' | 'rejected';
-  }): PublicAuthUser {
+  public adminSyncDirectoryUser(
+    input: {
+      id?: string;
+      email: string;
+      name?: string;
+      role?: 'admin' | 'teacher' | string;
+      approvalStatus?: 'approved' | 'pending' | 'rejected' | string;
+    },
+    actor?: Pick<PublicAuthUser, 'email' | 'role' | 'approvalStatus'> | null
+  ): PublicAuthUser {
+    if (!isRootAdminUser(actor)) {
+      throw new HttpError(
+        403,
+        'Only the Root Administrator can synchronize or manage directory user accounts.'
+      );
+    }
+
     const emailCheck = validateEmailAddress(input.email);
     if (!emailCheck.valid) {
       throw new HttpError(400, emailCheck.error || 'Invalid email address.');
     }
+
+    const requestedRole = input.role === undefined ? 'teacher' : input.role;
+    if (requestedRole !== 'admin' && requestedRole !== 'teacher') {
+      throw new HttpError(400, 'Invalid user role specified for directory sync.');
+    }
+
+    const isRootTarget = isPrimaryAdminEmail(emailCheck.email);
+    if (requestedRole === 'admin' && !isRootTarget) {
+      throw new HttpError(
+        403,
+        'Directory sync cannot create or assign administrator privileges to non-root accounts.'
+      );
+    }
+
+    const requestedStatus =
+      input.approvalStatus === undefined ? 'approved' : input.approvalStatus;
+    if (
+      requestedStatus !== 'approved' &&
+      requestedStatus !== 'pending' &&
+      requestedStatus !== 'rejected'
+    ) {
+      throw new HttpError(400, 'Invalid approval status specified for directory sync.');
+    }
+
     const cleanName = input.name?.trim() || emailCheck.email.split('@')[0];
-    const cleanRole: 'admin' | 'teacher' =
-      isPrimaryAdminEmail(emailCheck.email) || input.role === 'admin' ? 'admin' : 'teacher';
-    const cleanStatus: 'approved' | 'pending' | 'rejected' = isPrimaryAdminEmail(emailCheck.email)
+    const cleanRole: 'admin' | 'teacher' = isRootTarget ? 'admin' : 'teacher';
+    const cleanStatus: 'approved' | 'pending' | 'rejected' = isRootTarget
       ? 'approved'
-      : input.approvalStatus;
+      : requestedStatus;
 
     const existing = this.findUserByEmail(emailCheck.email);
     const nowIso = new Date(this.nowFn()).toISOString();
@@ -424,7 +468,7 @@ export class PasswordResetService {
            WHERE id = ?`
         )
         .run(cleanName, cleanRole, cleanStatus, nowIso, existing.id);
-      if (cleanStatus !== 'approved') {
+      if (cleanStatus !== 'approved' || existing.role !== cleanRole) {
         this.db
           .prepare('UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
           .run(this.nowFn(), existing.id);
@@ -442,6 +486,58 @@ export class PasswordResetService {
       .run(userId, emailCheck.email, cleanName, cleanRole, cleanStatus, nowIso, nowIso);
 
     return toPublicUser(this.findUserById(userId)!);
+  }
+
+  public adminSyncDirectoryBatch(
+    items: unknown[],
+    actor?: Pick<PublicAuthUser, 'email' | 'role' | 'approvalStatus'> | null
+  ): PublicAuthUser[] {
+    if (!isRootAdminUser(actor)) {
+      throw new HttpError(
+        403,
+        'Only the Root Administrator can synchronize or manage directory user accounts.'
+      );
+    }
+
+    if (items.length > 500) {
+      throw new HttpError(400, 'Batch sync limit exceeded (max 500 users).');
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const synced: PublicAuthUser[] = [];
+      for (const rawItem of items) {
+        if (!rawItem || typeof rawItem !== 'object') {
+          throw new HttpError(400, 'Each directory sync entry must be an object.');
+        }
+        const item = rawItem as Record<string, unknown>;
+        if (typeof item.email !== 'string') {
+          throw new HttpError(400, 'Each directory sync entry must include an email string.');
+        }
+        synced.push(
+          this.adminSyncDirectoryUser(
+            {
+              id: typeof item.id === 'string' ? item.id : undefined,
+              email: item.email,
+              name: typeof item.name === 'string' ? item.name : undefined,
+              role: typeof item.role === 'string' ? item.role : undefined,
+              approvalStatus:
+                typeof item.approvalStatus === 'string' ? item.approvalStatus : undefined,
+            },
+            actor
+          )
+        );
+      }
+      this.db.exec('COMMIT');
+      return synced;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure if not active
+      }
+      throw err;
+    }
   }
 
   public async requestPasswordReset(input: {

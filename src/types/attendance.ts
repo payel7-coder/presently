@@ -114,6 +114,10 @@ export interface AttendanceRecord {
   id: string;
   sessionId: string;
   studentId: string;
+  subjectId?: string;
+  classId?: string;
+  part?: SubjectPart;
+  scopeKey?: string;
   status: AttendanceStatus;
   remarks?: string;
   markedAt: string;
@@ -126,6 +130,7 @@ export interface AttendanceSession {
   classId: string;
   teacherId: string;
   part?: SubjectPart; // 'theory' | 'practical'
+  scopeKey?: string;
   academicYear?: string;
   date: string; // YYYY-MM-DD
   timeSlot?: string; // Optional period label
@@ -173,6 +178,7 @@ export interface CourseworkAssignment {
   subjectId: string;
   classId: string;
   part: SubjectPart;
+  scopeKey?: string;
   teacherId: string;
   assignedDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
@@ -187,6 +193,7 @@ export interface StudentAssignmentEvaluation {
   subjectId: string;
   classId: string;
   part: SubjectPart;
+  scopeKey?: string;
   status: AssignmentSubmissionStatus;
   marksObtained?: number | null;
   submittedAt?: string;
@@ -274,6 +281,7 @@ export interface ContinuousAssessmentConfig {
   subjectId: string;
   subjectCode: string;
   assessmentType: AssessmentType;
+  scopeKey?: string;
   maxContinuousMarks: number; // Applicable BTEB T.C or P.C max marks
   components: ContinuousAssessmentComponentsMap;
   updatedAt: string;
@@ -288,6 +296,7 @@ export interface StudentContinuousAssessmentMark {
   classId: string;
   studentId: string;
   assessmentType: AssessmentType;
+  scopeKey?: string;
   attendanceScore: number;
   attendanceMax: number;
   assignmentsScore: number;
@@ -318,6 +327,7 @@ export interface MidExamConfig {
   subjectCode: string;
   classId: string;
   part: SubjectPart;
+  scopeKey?: string;
   examTitle: string;
   examDate: string; // YYYY-MM-DD
   fullMarks: number; // Default 30
@@ -333,6 +343,7 @@ export interface StudentMidExamMark {
   subjectCode: string;
   classId: string;
   part: SubjectPart;
+  scopeKey?: string;
   studentId: string;
   status: MidExamAttendanceStatus;
   marksObtained: number | null;
@@ -351,6 +362,7 @@ export interface ClassTest {
   subjectCode: string;
   classId: string;
   part: SubjectPart;
+  scopeKey?: string;
   title: string; // e.g. "Class Test 1"
   testDate: string; // YYYY-MM-DD
   fullMarks: number; // e.g. 20
@@ -368,6 +380,7 @@ export interface StudentClassTestMark {
   subjectCode: string;
   classId: string;
   part: SubjectPart;
+  scopeKey?: string;
   studentId: string;
   status: ClassTestAttendanceStatus;
   marksObtained: number | null;
@@ -411,4 +424,15 @@ export interface AuditLogEntry {
   classId?: string;
   semester?: string;
   metadata?: Record<string, string | number | boolean | null>;
+}
+
+export interface TeacherScope {
+  id: string;
+  teacherId: string;
+  partKeys: string[];
+  subjectPartKeys: string[];
+  studentClassIds: string[];
+  coordinatedClassIds: string[];
+  updatedAt: string;
+  updatedBy?: string;
 }

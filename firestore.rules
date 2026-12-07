@@ -67,6 +67,15 @@ service cloud.firestore {
       return isAdmin() || isApprovedTeacher();
     }
 
+    function hasTeacherScopeDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/teacherScopes/$(request.auth.uid));
+    }
+
+    function teacherScopeDoc() {
+      return get(/databases/$(database)/documents/teacherScopes/$(request.auth.uid)).data;
+    }
+
     function isValidId(val) {
       return val is string
         && val.size() >= 1
@@ -96,6 +105,15 @@ service cloud.firestore {
       return !(field in data) || (data[field] is bool);
     }
 
+    function isScopedStringList(data, field, maxItems, maxItemLen) {
+      return data[field] is list
+        && data[field].size() <= maxItems
+        && (
+          data[field].size() == 0
+          || (data[field][0] is string && data[field][0].size() >= 1 && data[field][0].size() <= maxItemLen)
+        );
+    }
+
     function isSafeAvatar(val) {
       return val is string
         && val.size() <= 350000
@@ -108,6 +126,27 @@ service cloud.firestore {
 
     function partOf(data) {
       return ('part' in data && data.part == 'practical') ? 'practical' : 'theory';
+    }
+
+    function assessmentTypePart(assessmentType) {
+      return assessmentType == 'PC' ? 'practical' : 'theory';
+    }
+
+    function expectedPartScopeKey(subjectId, classId, part) {
+      return subjectId + '__' + classId + '__' + part;
+    }
+
+    function expectedSubjectPartScopeKey(subjectId, part) {
+      return subjectId + '__' + part;
+    }
+
+    function isTeacherPartDocGet(data) {
+      return isApprovedTeacher()
+        && hasTeacherScopeDoc()
+        && (
+          ('scopeKey' in data && data.scopeKey in teacherScopeDoc().partKeys)
+          || expectedPartScopeKey(data.subjectId, data.classId, partOf(data)) in teacherScopeDoc().partKeys
+        );
     }
 
     function isAssignedPartTeacher(subjectId, classId, part) {
@@ -164,6 +203,23 @@ service cloud.firestore {
         && isOptStr(data, 'roleUpdatedAt', 64)
         && isOptStr(data, 'roleUpdatedBy', 160)
         && isOptStr(data, 'firebaseAuthUid', 128);
+    }
+
+    function isValidTeacherScopeSchema(data, scopeId) {
+      return data.keys().hasAll(['teacherId', 'partKeys', 'subjectPartKeys', 'studentClassIds', 'coordinatedClassIds'])
+        && data.keys().hasOnly([
+          'id', 'teacherId', 'partKeys', 'subjectPartKeys', 'studentClassIds',
+          'coordinatedClassIds', 'updatedAt', 'updatedBy'
+        ])
+        && (!('id' in data) || data.id == scopeId)
+        && data.teacherId == scopeId
+        && isValidId(data.teacherId)
+        && isScopedStringList(data, 'partKeys', 200, 260)
+        && isScopedStringList(data, 'subjectPartKeys', 200, 160)
+        && isScopedStringList(data, 'studentClassIds', 100, 128)
+        && isScopedStringList(data, 'coordinatedClassIds', 100, 128)
+        && isOptStr(data, 'updatedAt', 64)
+        && isOptStr(data, 'updatedBy', 160);
     }
 
     function isValidClassSchema(data, classId) {
@@ -257,9 +313,9 @@ service cloud.firestore {
     }
 
     function isValidSessionSchema(data, sessionId) {
-      return data.keys().hasAll(['subjectId', 'classId', 'teacherId', 'date'])
+      return data.keys().hasAll(['subjectId', 'classId', 'teacherId', 'date', 'scopeKey'])
         && data.keys().hasOnly([
-          'id', 'subjectId', 'classId', 'teacherId', 'part', 'academicYear',
+          'id', 'subjectId', 'classId', 'teacherId', 'part', 'scopeKey', 'academicYear',
           'date', 'timeSlot', 'topic', 'totalStudents', 'presentCount',
           'absentCount', 'lateCount', 'excusedCount', 'createdAt',
           'updatedAt', 'updatedBy', 'isSubmitted'
@@ -269,6 +325,7 @@ service cloud.firestore {
         && isValidId(data.classId)
         && isValidId(data.teacherId)
         && (!('part' in data) || data.part in ['theory', 'practical'])
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, partOf(data))
         && isNonEmptyStr(data.date, 32)
         && isOptStr(data, 'academicYear', 32)
         && isOptStr(data, 'timeSlot', 64)
@@ -285,13 +342,18 @@ service cloud.firestore {
     }
 
     function isValidAttendanceRecordSchema(data, recordId) {
-      return data.keys().hasAll(['sessionId', 'studentId', 'status'])
+      return data.keys().hasAll(['sessionId', 'studentId', 'subjectId', 'classId', 'part', 'scopeKey', 'status'])
         && data.keys().hasOnly([
-          'id', 'sessionId', 'studentId', 'status', 'remarks', 'markedAt', 'updatedAt'
+          'id', 'sessionId', 'studentId', 'subjectId', 'classId', 'part', 'scopeKey',
+          'status', 'remarks', 'markedAt', 'updatedAt'
         ])
         && (!('id' in data) || data.id == recordId)
         && isValidId(data.sessionId)
         && isValidId(data.studentId)
+        && isValidId(data.subjectId)
+        && isValidId(data.classId)
+        && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && data.status in ['present', 'absent', 'late', 'excused']
         && isOptStr(data, 'remarks', 300)
         && isOptStr(data, 'markedAt', 64)
@@ -300,10 +362,10 @@ service cloud.firestore {
 
     function isValidCourseworkSchema(data, courseworkId) {
       return data.keys().hasAll([
-          'title', 'subjectId', 'classId', 'part', 'teacherId', 'assignedDate', 'dueDate', 'maxMarks'
+          'title', 'subjectId', 'classId', 'part', 'scopeKey', 'teacherId', 'assignedDate', 'dueDate', 'maxMarks'
         ])
         && data.keys().hasOnly([
-          'id', 'title', 'description', 'subjectId', 'classId', 'part',
+          'id', 'title', 'description', 'subjectId', 'classId', 'part', 'scopeKey',
           'teacherId', 'assignedDate', 'dueDate', 'maxMarks', 'createdAt'
         ])
         && (!('id' in data) || data.id == courseworkId)
@@ -312,6 +374,7 @@ service cloud.firestore {
         && isValidId(data.subjectId)
         && isValidId(data.classId)
         && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && isValidId(data.teacherId)
         && isNonEmptyStr(data.assignedDate, 32)
         && isNonEmptyStr(data.dueDate, 32)
@@ -320,9 +383,9 @@ service cloud.firestore {
     }
 
     function isValidEvaluationSchema(data, evalId) {
-      return data.keys().hasAll(['courseworkId', 'studentId', 'subjectId', 'classId', 'part', 'status'])
+      return data.keys().hasAll(['courseworkId', 'studentId', 'subjectId', 'classId', 'part', 'scopeKey', 'status'])
         && data.keys().hasOnly([
-          'id', 'courseworkId', 'studentId', 'subjectId', 'classId', 'part',
+          'id', 'courseworkId', 'studentId', 'subjectId', 'classId', 'part', 'scopeKey',
           'status', 'marksObtained', 'submittedAt', 'feedback', 'evaluatedBy', 'evaluatedAt'
         ])
         && (!('id' in data) || data.id == evalId)
@@ -331,6 +394,7 @@ service cloud.firestore {
         && isValidId(data.subjectId)
         && isValidId(data.classId)
         && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && data.status in ['pending', 'submitted', 'late', 'graded', 'missing']
         && isOptNullableNumRange(data, 'marksObtained', 0, 1000)
         && isOptStr(data, 'submittedAt', 64)
@@ -410,10 +474,10 @@ service cloud.firestore {
 
     function isValidContinuousConfigSchema(data, configId) {
       return data.keys().hasAll([
-          'semester', 'subjectId', 'subjectCode', 'assessmentType', 'maxContinuousMarks', 'components'
+          'semester', 'subjectId', 'subjectCode', 'assessmentType', 'scopeKey', 'maxContinuousMarks', 'components'
         ])
         && data.keys().hasOnly([
-          'id', 'semester', 'subjectId', 'subjectCode', 'assessmentType',
+          'id', 'semester', 'subjectId', 'subjectCode', 'assessmentType', 'scopeKey',
           'maxContinuousMarks', 'components', 'updatedAt', 'updatedBy'
         ])
         && (!('id' in data) || data.id == configId)
@@ -421,6 +485,7 @@ service cloud.firestore {
         && isValidId(data.subjectId)
         && isNonEmptyStr(data.subjectCode, 32)
         && data.assessmentType in ['TC', 'PC']
+        && data.scopeKey == expectedSubjectPartScopeKey(data.subjectId, assessmentTypePart(data.assessmentType))
         && data.maxContinuousMarks is number && data.maxContinuousMarks > 0 && data.maxContinuousMarks <= 1000
         && data.components is map
         && isOptStr(data, 'updatedAt', 64)
@@ -429,12 +494,12 @@ service cloud.firestore {
 
     function isValidContinuousMarkSchema(data, markId) {
       return data.keys().hasAll([
-          'semester', 'subjectId', 'classId', 'studentId', 'assessmentType',
+          'semester', 'subjectId', 'classId', 'studentId', 'assessmentType', 'scopeKey',
           'totalPercentage', 'finalMarks', 'maxContinuousMarks'
         ])
         && data.keys().hasOnly([
           'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'studentId',
-          'assessmentType', 'attendanceScore', 'attendanceMax', 'assignmentsScore',
+          'assessmentType', 'scopeKey', 'attendanceScore', 'attendanceMax', 'assignmentsScore',
           'assignmentsMax', 'classTestScore', 'classTestMax', 'midExamScore',
           'midExamMax', 'projectScore', 'projectMax', 'totalPercentage',
           'finalMarks', 'maxContinuousMarks', 'configSnapshot', 'updatedAt', 'updatedBy'
@@ -446,6 +511,7 @@ service cloud.firestore {
         && isValidId(data.classId)
         && isValidId(data.studentId)
         && data.assessmentType in ['TC', 'PC']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, assessmentTypePart(data.assessmentType))
         && isOptNumRange(data, 'attendanceScore', 0, 1000)
         && isOptNumRange(data, 'attendanceMax', 0, 1000)
         && isOptNumRange(data, 'assignmentsScore', 0, 1000)
@@ -466,11 +532,11 @@ service cloud.firestore {
 
     function isValidMidExamConfigSchema(data, configId) {
       return data.keys().hasAll([
-          'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'semester', 'subjectId', 'subjectCode', 'classId', 'part', 'scopeKey',
           'examTitle', 'examDate', 'fullMarks', 'passMarks'
         ])
         && data.keys().hasOnly([
-          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part', 'scopeKey',
           'examTitle', 'examDate', 'fullMarks', 'passMarks', 'updatedAt', 'updatedBy'
         ])
         && (!('id' in data) || data.id == configId)
@@ -479,6 +545,7 @@ service cloud.firestore {
         && isNonEmptyStr(data.subjectCode, 32)
         && isValidId(data.classId)
         && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && isNonEmptyStr(data.examTitle, 160)
         && isNonEmptyStr(data.examDate, 32)
         && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 1000
@@ -489,10 +556,10 @@ service cloud.firestore {
 
     function isValidMidExamMarkSchema(data, markId) {
       return data.keys().hasAll([
-          'semester', 'subjectId', 'classId', 'part', 'studentId', 'status', 'fullMarks'
+          'semester', 'subjectId', 'classId', 'part', 'scopeKey', 'studentId', 'status', 'fullMarks'
         ])
         && data.keys().hasOnly([
-          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part', 'scopeKey',
           'studentId', 'status', 'marksObtained', 'fullMarks', 'remarks',
           'updatedAt', 'updatedBy'
         ])
@@ -502,6 +569,7 @@ service cloud.firestore {
         && isOptStr(data, 'subjectCode', 32)
         && isValidId(data.classId)
         && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && isValidId(data.studentId)
         && data.status in ['present', 'absent', 'excused']
         && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 1000
@@ -514,11 +582,11 @@ service cloud.firestore {
 
     function isValidClassTestSchema(data, classTestId) {
       return data.keys().hasAll([
-          'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'semester', 'subjectId', 'subjectCode', 'classId', 'part', 'scopeKey',
           'title', 'testDate', 'fullMarks', 'passMarks'
         ])
         && data.keys().hasOnly([
-          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part',
+          'id', 'semester', 'subjectId', 'subjectCode', 'classId', 'part', 'scopeKey',
           'title', 'testDate', 'fullMarks', 'passMarks', 'createdAt', 'updatedAt', 'updatedBy'
         ])
         && (!('id' in data) || data.id == classTestId)
@@ -527,6 +595,7 @@ service cloud.firestore {
         && isNonEmptyStr(data.subjectCode, 32)
         && isValidId(data.classId)
         && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && isNonEmptyStr(data.title, 160)
         && isNonEmptyStr(data.testDate, 32)
         && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 500
@@ -538,12 +607,12 @@ service cloud.firestore {
 
     function isValidClassTestMarkSchema(data, markId) {
       return data.keys().hasAll([
-          'classTestId', 'semester', 'subjectId', 'classId', 'part',
+          'classTestId', 'semester', 'subjectId', 'classId', 'part', 'scopeKey',
           'studentId', 'status', 'fullMarks'
         ])
         && data.keys().hasOnly([
           'id', 'classTestId', 'semester', 'subjectId', 'subjectCode', 'classId',
-          'part', 'studentId', 'status', 'marksObtained', 'fullMarks', 'remarks',
+          'part', 'scopeKey', 'studentId', 'status', 'marksObtained', 'fullMarks', 'remarks',
           'updatedAt', 'updatedBy'
         ])
         && (!('id' in data) || data.id == markId)
@@ -553,6 +622,7 @@ service cloud.firestore {
         && isOptStr(data, 'subjectCode', 32)
         && isValidId(data.classId)
         && data.part in ['theory', 'practical']
+        && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && isValidId(data.studentId)
         && data.status in ['present', 'absent', 'excused']
         && data.fullMarks is number && data.fullMarks > 0 && data.fullMarks <= 500
@@ -605,7 +675,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       // Strictly isolate personal user profiles: owners read self; admins read directory
-      allow get: if isAdmin() || isOwner(userId);
+      allow get: if isValidId(userId) && (isAdmin() || isOwner(userId));
       allow list: if isAdmin();
 
       // Registration: self-creating users default strictly to pending teacher; only verified root email may bootstrap admin
@@ -662,37 +732,54 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if (isRootAdmin() && existing().email != 'payelahmed70@gmail.com')
-        || (isAdmin() && existing().role != 'admin' && existing().email != 'payelahmed70@gmail.com');
+      allow delete: if isValidId(userId)
+        && (
+          (isRootAdmin() && existing().email != 'payelahmed70@gmail.com')
+          || (isAdmin() && existing().role != 'admin' && existing().email != 'payelahmed70@gmail.com')
+        );
+    }
+
+    match /teacherScopes/{teacherId} {
+      allow get: if isValidId(teacherId) && (isAdmin() || (isApprovedTeacher() && isOwner(teacherId)));
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(teacherId) && isValidTeacherScopeSchema(incoming(), teacherId);
+      allow delete: if isAdmin() && isValidId(teacherId);
     }
 
     match /classes/{classId} {
       allow read: if isApprovedUser();
       allow create, update: if isAdmin() && isValidId(classId) && isValidClassSchema(incoming(), classId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(classId);
     }
 
     match /subjects/{subjectId} {
       allow read: if isApprovedUser();
       allow create, update: if isAdmin() && isValidId(subjectId) && isValidSubjectSchema(incoming(), subjectId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(subjectId);
     }
 
     match /assignments/{assignmentId} {
-      allow get: if isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid);
+      allow get: if isValidId(assignmentId) && (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid));
       allow list: if isAdmin() || (isApprovedTeacher() && resource.data.teacherId == request.auth.uid);
       allow create, update: if isAdmin() && isValidId(assignmentId) && isValidAssignmentSchema(incoming(), assignmentId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(assignmentId);
     }
 
     match /students/{studentId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(studentId) && (
+        isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && existing().classId in teacherScopeDoc().studentClassIds)
+      );
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.classId in teacherScopeDoc().studentClassIds);
       allow create, update: if isAdmin() && isValidId(studentId) && isValidStudentSchema(incoming(), studentId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(studentId);
     }
 
     match /sessions/{sessionId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(sessionId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create: if isValidId(sessionId)
         && isValidSessionSchema(incoming(), sessionId)
         && (
@@ -706,6 +793,7 @@ service cloud.firestore {
         && isValidSessionSchema(incoming(), sessionId)
         && incoming().subjectId == existing().subjectId
         && incoming().classId == existing().classId
+        && partOf(incoming()) == partOf(existing())
         && (
           isAdmin()
           || (
@@ -713,18 +801,41 @@ service cloud.firestore {
             && incoming().teacherId == existing().teacherId
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'date', 'timeSlot', 'topic', 'totalStudents', 'presentCount', 'absentCount',
-              'lateCount', 'excusedCount', 'updatedAt', 'updatedBy', 'isSubmitted', 'academicYear'
+              'lateCount', 'excusedCount', 'updatedAt', 'updatedBy', 'isSubmitted',
+              'academicYear', 'scopeKey'
             ])
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(sessionId);
     }
 
     match /records/{recordId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(recordId) && (
+        isAdmin()
+        || (
+          isApprovedTeacher()
+          && hasTeacherScopeDoc()
+          && (
+            ('scopeKey' in existing() && existing().scopeKey in teacherScopeDoc().partKeys)
+            || (
+              exists(/databases/$(database)/documents/sessions/$(existing().sessionId))
+              && expectedPartScopeKey(
+                get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.subjectId,
+                get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.classId,
+                partOf(get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data)
+              ) in teacherScopeDoc().partKeys
+            )
+          )
+        )
+      );
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(recordId)
         && isValidAttendanceRecordSchema(incoming(), recordId)
         && existsAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId))
+        && incoming().subjectId == getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.subjectId
+        && incoming().classId == getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.classId
+        && incoming().part == partOf(getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data)
         && (
           isAdmin()
           || isAssignedPartTeacher(
@@ -733,19 +844,24 @@ service cloud.firestore {
             partOf(getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data)
           )
         );
-      allow delete: if isAdmin()
-        || (
-          exists(/databases/$(database)/documents/sessions/$(existing().sessionId))
-          && isAssignedPartTeacher(
-            get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.subjectId,
-            get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.classId,
-            partOf(get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data)
+      allow delete: if isValidId(recordId)
+        && (
+          isAdmin()
+          || (
+            exists(/databases/$(database)/documents/sessions/$(existing().sessionId))
+            && isAssignedPartTeacher(
+              get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.subjectId,
+              get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data.classId,
+              partOf(get(/databases/$(database)/documents/sessions/$(existing().sessionId)).data)
+            )
           )
         );
     }
 
     match /courseworkAssignments/{courseworkId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(courseworkId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create: if isValidId(courseworkId)
         && isValidCourseworkSchema(incoming(), courseworkId)
         && (
@@ -769,44 +885,52 @@ service cloud.firestore {
             && isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
           )
         );
-      allow delete: if isAdmin()
-        || (
-          isApprovedTeacher()
-          && (
-            existing().teacherId == request.auth.uid
-            || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
-          )
+      allow delete: if isValidId(courseworkId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
         );
     }
 
     match /studentEvaluations/{evaluationId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(evaluationId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(evaluationId)
         && isValidEvaluationSchema(incoming(), evaluationId)
         && (
           isAdmin()
           || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
         );
-      allow delete: if isAdmin()
-        || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part);
+      allow delete: if isValidId(evaluationId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
+        );
     }
 
     match /formFillupResponsibilities/{respId} {
-      allow get: if isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid);
+      allow get: if isValidId(respId) && (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid));
       allow list: if isAdmin() || (isApprovedTeacher() && resource.data.teacherId == request.auth.uid);
       allow create, update: if isAdmin() && isValidId(respId) && isValidFormFillupRespSchema(incoming(), respId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(respId);
     }
 
     match /formFillupFeeConfigs/{configId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(configId) && (
+        isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && existing().classId in teacherScopeDoc().coordinatedClassIds)
+      );
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.classId in teacherScopeDoc().coordinatedClassIds);
       allow create, update: if isAdmin() && isValidId(configId) && isValidFeeConfigSchema(incoming(), configId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(configId);
     }
 
     match /formFillupRecords/{recordId} {
-      allow get: if isAdmin() || isFormFillupCoordinator(existing().classId);
-      allow list: if isAdmin() || isFormFillupCoordinator(resource.data.classId);
+      allow get: if isValidId(recordId) && (isAdmin() || isFormFillupCoordinator(existing().classId));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.classId in teacherScopeDoc().coordinatedClassIds);
       allow create: if isValidId(recordId)
         && isValidFormFillupRecordSchema(incoming(), recordId)
         && (isAdmin() || isFormFillupCoordinator(incoming().classId));
@@ -815,17 +939,41 @@ service cloud.firestore {
         && incoming().classId == existing().classId
         && incoming().studentId == existing().studentId
         && (isAdmin() || isFormFillupCoordinator(existing().classId));
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(recordId);
     }
 
     match /continuousAssessmentConfigs/{configId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(configId) && (
+        isAdmin()
+        || (
+          isApprovedTeacher()
+          && hasTeacherScopeDoc()
+          && (
+            ('scopeKey' in existing() && existing().scopeKey in teacherScopeDoc().subjectPartKeys)
+            || expectedSubjectPartScopeKey(existing().subjectId, assessmentTypePart(existing().assessmentType)) in teacherScopeDoc().subjectPartKeys
+          )
+        )
+      );
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().subjectPartKeys);
       allow create, update: if isAdmin() && isValidId(configId) && isValidContinuousConfigSchema(incoming(), configId);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(configId);
     }
 
     match /continuousAssessmentMarks/{markId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(markId) && (
+        isAdmin()
+        || (
+          isApprovedTeacher()
+          && hasTeacherScopeDoc()
+          && (
+            ('scopeKey' in existing() && existing().scopeKey in teacherScopeDoc().partKeys)
+            || expectedPartScopeKey(existing().subjectId, existing().classId, assessmentTypePart(existing().assessmentType)) in teacherScopeDoc().partKeys
+          )
+        )
+      );
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(markId)
         && isValidContinuousMarkSchema(incoming(), markId)
         && (
@@ -833,60 +981,74 @@ service cloud.firestore {
           || isAssignedPartTeacher(
             incoming().subjectId,
             incoming().classId,
-            incoming().assessmentType == 'TC' ? 'theory' : 'practical'
+            assessmentTypePart(incoming().assessmentType)
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(markId);
     }
 
     match /midExamConfigs/{configId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(configId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(configId)
         && isValidMidExamConfigSchema(incoming(), configId)
         && (
           isAdmin()
           || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(configId);
     }
 
     match /midExamMarks/{markId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(markId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(markId)
         && isValidMidExamMarkSchema(incoming(), markId)
         && (
           isAdmin()
           || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(markId);
     }
 
     match /classTests/{classTestId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(classTestId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(classTestId)
         && isValidClassTestSchema(incoming(), classTestId)
         && (
           isAdmin()
           || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
         );
-      allow delete: if isAdmin()
-        || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part);
+      allow delete: if isValidId(classTestId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
+        );
     }
 
     match /classTestMarks/{markId} {
-      allow read: if isApprovedUser();
+      allow get: if isValidId(markId) && (isAdmin() || isTeacherPartDocGet(existing()));
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.scopeKey in teacherScopeDoc().partKeys);
       allow create, update: if isValidId(markId)
         && isValidClassTestMarkSchema(incoming(), markId)
         && (
           isAdmin()
           || isAssignedPartTeacher(incoming().subjectId, incoming().classId, incoming().part)
         );
-      allow delete: if isAdmin()
-        || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part);
+      allow delete: if isValidId(markId)
+        && (
+          isAdmin()
+          || isAssignedPartTeacher(existing().subjectId, existing().classId, existing().part)
+        );
     }
 
     match /auditLogs/{logId} {
-      allow get: if isAdmin() || (isApprovedTeacher() && existing().actorId == request.auth.uid);
+      allow get: if isValidId(logId) && (isAdmin() || (isApprovedTeacher() && existing().actorId == request.auth.uid));
       allow list: if isAdmin() || (isApprovedTeacher() && resource.data.actorId == request.auth.uid);
       allow create: if isApprovedUser()
         && isValidId(logId)

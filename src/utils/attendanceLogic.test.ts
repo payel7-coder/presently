@@ -1071,6 +1071,7 @@ test('buildUpdatedSessionPayload preserves createdAt/teacherId, updates counts, 
 
   assert.equal(payload.session.createdAt, '2026-11-15T08:30:00.000Z');
   assert.equal(payload.session.teacherId, 'tch-original');
+  assert.equal(payload.session.scopeKey, 'sub-1__c1__theory');
   assert.equal(payload.session.updatedAt, '2026-11-24T12:00:00.000Z');
   assert.equal(payload.session.updatedBy, 'payelahmed70@gmail.com');
   assert.equal(payload.session.topic, 'Updated Lecture Topic');
@@ -1085,6 +1086,10 @@ test('buildUpdatedSessionPayload preserves createdAt/teacherId, updates counts, 
   assert.equal(recS1?.updatedAt, '2026-11-24T12:00:00.000Z');
   assert.equal(recS1?.status, 'absent');
   assert.equal(recS1?.remarks, 'Medical leave');
+  assert.equal(recS1?.subjectId, 'sub-1');
+  assert.equal(recS1?.classId, 'c1');
+  assert.equal(recS1?.part, 'theory');
+  assert.equal(recS1?.scopeKey, 'sub-1__c1__theory');
 });
 
 test('buildSingleRecordUpdatePlan updates one student status and recalculates session counts accurately', () => {
@@ -1120,8 +1125,13 @@ test('buildSingleRecordUpdatePlan updates one student status and recalculates se
 
   assert.equal(updatedRecord.status, 'excused');
   assert.equal(updatedRecord.remarks, 'Approved lab makeup');
+  assert.equal(updatedRecord.subjectId, 'sub-1');
+  assert.equal(updatedRecord.classId, 'c1');
+  assert.equal(updatedRecord.part, 'practical');
+  assert.equal(updatedRecord.scopeKey, 'sub-1__c1__practical');
   assert.equal(updatedRecord.markedAt, '2026-11-20T10:00:00.000Z');
   assert.equal(updatedRecord.updatedAt, '2026-11-24T14:00:00.000Z');
+  assert.equal(updatedSession.scopeKey, 'sub-1__c1__practical');
   assert.equal(updatedSession.presentCount, 1);
   assert.equal(updatedSession.absentCount, 0);
   assert.equal(updatedSession.excusedCount, 1);

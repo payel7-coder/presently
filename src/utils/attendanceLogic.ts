@@ -1454,6 +1454,7 @@ export function buildUpdatedSessionPayload(params: {
 
   const resolvedPart: SubjectPart = sessionDetails.part || existingSession?.part || 'theory';
   const partLabel = resolvedPart === 'practical' ? 'Practical' : 'Theory';
+  const scopeKey = `${sessionDetails.subjectId}__${sessionDetails.classId}__${resolvedPart}`;
   const sessionId = existingSession?.id || sessionDetails.id || `bteb-sess-${resolvedPart}-${Date.now()}`;
   const resolved = resolveRollCallForSave(targetStudents, draftStatuses);
   const existingRecordByStudent = new Map(existingRecords.map(r => [r.studentId, r]));
@@ -1466,6 +1467,7 @@ export function buildUpdatedSessionPayload(params: {
     classId: sessionDetails.classId,
     teacherId: existingSession?.teacherId || sessionDetails.teacherId,
     part: resolvedPart,
+    scopeKey,
     ...(sessionDetails.academicYear || existingSession?.academicYear
       ? { academicYear: sessionDetails.academicYear || existingSession?.academicYear }
       : {}),
@@ -1494,6 +1496,10 @@ export function buildUpdatedSessionPayload(params: {
       id: prevRec?.id || `rec-${sessionId}-${studentId}`,
       sessionId,
       studentId,
+      subjectId: sessionDetails.subjectId,
+      classId: sessionDetails.classId,
+      part: resolvedPart,
+      scopeKey,
       status: data.status,
       markedAt: prevRec?.markedAt || nowIso,
     };
@@ -1545,11 +1551,17 @@ export function buildSingleRecordUpdatePlan(params: {
 
   const existingRecord = sessionRecords.find(r => r.studentId === studentId);
   const trimmedRemarks = remarks?.trim();
+  const resolvedPart: SubjectPart = session.part === 'practical' ? 'practical' : 'theory';
+  const scopeKey = `${session.subjectId}__${session.classId}__${resolvedPart}`;
 
   const updatedRecord: AttendanceRecord = {
     id: existingRecord?.id || `rec-${session.id}-${studentId}`,
     sessionId: session.id,
     studentId,
+    subjectId: session.subjectId,
+    classId: session.classId,
+    part: resolvedPart,
+    scopeKey,
     status,
     markedAt: existingRecord?.markedAt || nowIso,
     updatedAt: nowIso,
@@ -1566,6 +1578,8 @@ export function buildSingleRecordUpdatePlan(params: {
 
   const updatedSession: AttendanceSession = {
     ...session,
+    part: resolvedPart,
+    scopeKey,
     totalStudents: Math.max(session.totalStudents, counts.totalStudents),
     presentCount: counts.presentCount,
     absentCount: counts.absentCount,

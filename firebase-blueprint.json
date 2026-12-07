@@ -109,6 +109,7 @@
         "classId": { "type": "string", "description": "Class ID" },
         "teacherId": { "type": "string", "description": "Teacher UID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "date": { "type": "string", "description": "Session date YYYY-MM-DD" },
         "timeSlot": { "type": "string", "description": "Session period" },
         "topic": { "type": "string", "description": "Lesson or session topic" },
@@ -121,7 +122,7 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp when attendance session was last edited" },
         "updatedBy": { "type": "string", "description": "Email or name of faculty/admin who last edited the session" }
       },
-      "required": ["subjectId", "classId", "date", "teacherId"]
+      "required": ["subjectId", "classId", "date", "teacherId", "scopeKey"]
     },
     "AttendanceRecord": {
       "title": "AttendanceRecord",
@@ -130,12 +131,16 @@
       "properties": {
         "sessionId": { "type": "string", "description": "Attendance session ID" },
         "studentId": { "type": "string", "description": "Student ID" },
+        "subjectId": { "type": "string", "description": "Parent session subject ID for rule-level read isolation" },
+        "classId": { "type": "string", "description": "Parent session class batch ID for rule-level read isolation" },
+        "part": { "type": "string", "enum": ["theory", "practical"], "description": "Parent session part (theory or practical)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "status": { "type": "string", "enum": ["present", "absent", "late", "excused"] },
         "remarks": { "type": "string", "description": "Reason notes" },
         "markedAt": { "type": "string", "description": "Timestamp" },
         "updatedAt": { "type": "string", "description": "ISO timestamp when record was last edited" }
       },
-      "required": ["sessionId", "studentId", "status"]
+      "required": ["sessionId", "studentId", "subjectId", "classId", "part", "scopeKey", "status"]
     },
     "CourseworkAssignment": {
       "title": "CourseworkAssignment",
@@ -147,13 +152,14 @@
         "subjectId": { "type": "string", "description": "Subject ID" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "teacherId": { "type": "string", "description": "Creator teacher ID" },
         "assignedDate": { "type": "string", "description": "Assigned date YYYY-MM-DD" },
         "dueDate": { "type": "string", "description": "Due date YYYY-MM-DD" },
         "maxMarks": { "type": "number", "description": "Maximum marks for evaluation" },
         "createdAt": { "type": "string", "description": "ISO creation timestamp" }
       },
-      "required": ["title", "subjectId", "classId", "part", "teacherId", "assignedDate", "dueDate", "maxMarks"]
+      "required": ["title", "subjectId", "classId", "part", "scopeKey", "teacherId", "assignedDate", "dueDate", "maxMarks"]
     },
     "StudentAssignmentEvaluation": {
       "title": "StudentAssignmentEvaluation",
@@ -165,6 +171,7 @@
         "subjectId": { "type": "string", "description": "Subject ID" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "status": { "type": "string", "enum": ["pending", "submitted", "late", "graded", "missing"], "description": "Submission and grading state" },
         "marksObtained": { "type": "number", "description": "Score awarded by teacher" },
         "submittedAt": { "type": "string", "description": "Submission timestamp or date" },
@@ -172,7 +179,7 @@
         "evaluatedBy": { "type": "string", "description": "Evaluating teacher name or ID" },
         "evaluatedAt": { "type": "string", "description": "ISO evaluation timestamp" }
       },
-      "required": ["courseworkId", "studentId", "subjectId", "classId", "part", "status"]
+      "required": ["courseworkId", "studentId", "subjectId", "classId", "part", "scopeKey", "status"]
     },
     "FormFillupResponsibility": {
       "title": "FormFillupResponsibility",
@@ -239,12 +246,13 @@
         "subjectId": { "type": "string", "description": "Subject document ID" },
         "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
         "assessmentType": { "type": "string", "enum": ["TC", "PC"], "description": "Theory Continuous (TC) or Practical Continuous (PC)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<theory|practical>)" },
         "maxContinuousMarks": { "type": "number", "description": "Applicable maximum TC or PC marks for this subject" },
         "components": { "type": "object", "description": "Enabled state, percentage weight (must total 100%), and scale max for attendance, assignments, midExam, and project" },
         "updatedAt": { "type": "string", "description": "ISO timestamp" },
         "updatedBy": { "type": "string", "description": "Administrator email or name" }
       },
-      "required": ["semester", "subjectId", "subjectCode", "assessmentType", "maxContinuousMarks", "components"]
+      "required": ["semester", "subjectId", "subjectCode", "assessmentType", "scopeKey", "maxContinuousMarks", "components"]
     },
     "ContinuousAssessmentMark": {
       "title": "ContinuousAssessmentMark",
@@ -257,6 +265,7 @@
         "classId": { "type": "string", "description": "Class batch ID" },
         "studentId": { "type": "string", "description": "Student ID" },
         "assessmentType": { "type": "string", "enum": ["TC", "PC"], "description": "Theory Continuous (TC) or Practical Continuous (PC)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<theory|practical>)" },
         "attendanceScore": { "type": "number", "description": "Obtained attendance score" },
         "attendanceMax": { "type": "number", "description": "Attendance component maximum scale" },
         "assignmentsScore": { "type": "number", "description": "Obtained assignment marks" },
@@ -274,7 +283,7 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp" },
         "updatedBy": { "type": "string", "description": "Teacher or admin email/name" }
       },
-      "required": ["semester", "subjectId", "classId", "studentId", "assessmentType", "totalPercentage", "finalMarks", "maxContinuousMarks"]
+      "required": ["semester", "subjectId", "classId", "studentId", "assessmentType", "scopeKey", "totalPercentage", "finalMarks", "maxContinuousMarks"]
     },
     "MidExamConfig": {
       "title": "MidExamConfig",
@@ -286,6 +295,7 @@
         "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "examTitle": { "type": "string", "description": "Mid examination title", "maxLength": 160 },
         "examDate": { "type": "string", "description": "Exam date YYYY-MM-DD" },
         "fullMarks": { "type": "number", "description": "Maximum marks for the mid examination (default 30)" },
@@ -293,7 +303,7 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp" },
         "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
       },
-      "required": ["semester", "subjectId", "subjectCode", "classId", "part", "examTitle", "examDate", "fullMarks", "passMarks"]
+      "required": ["semester", "subjectId", "subjectCode", "classId", "part", "scopeKey", "examTitle", "examDate", "fullMarks", "passMarks"]
     },
     "StudentMidExamMark": {
       "title": "StudentMidExamMark",
@@ -305,6 +315,7 @@
         "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "studentId": { "type": "string", "description": "Student ID" },
         "status": { "type": "string", "enum": ["present", "absent", "excused"], "description": "Exam attendance status" },
         "marksObtained": { "type": "number", "description": "Obtained mid exam marks (0 when absent, null when pending)" },
@@ -313,7 +324,7 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp" },
         "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
       },
-      "required": ["semester", "subjectId", "classId", "part", "studentId", "status", "fullMarks"]
+      "required": ["semester", "subjectId", "classId", "part", "scopeKey", "studentId", "status", "fullMarks"]
     },
     "ClassTest": {
       "title": "ClassTest",
@@ -325,6 +336,7 @@
         "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "title": { "type": "string", "description": "Class test title", "maxLength": 160 },
         "testDate": { "type": "string", "description": "Class test date YYYY-MM-DD" },
         "fullMarks": { "type": "number", "description": "Maximum marks for the class test" },
@@ -333,7 +345,7 @@
         "updatedAt": { "type": "string", "description": "ISO update timestamp" },
         "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
       },
-      "required": ["semester", "subjectId", "subjectCode", "classId", "part", "title", "testDate", "fullMarks", "passMarks"]
+      "required": ["semester", "subjectId", "subjectCode", "classId", "part", "scopeKey", "title", "testDate", "fullMarks", "passMarks"]
     },
     "StudentClassTestMark": {
       "title": "StudentClassTestMark",
@@ -346,6 +358,7 @@
         "subjectCode": { "type": "string", "description": "Official 5-digit BTEB subject code" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part (theory or practical)" },
+        "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "studentId": { "type": "string", "description": "Student ID" },
         "status": { "type": "string", "enum": ["present", "absent", "excused"], "description": "Test attendance status" },
         "marksObtained": { "type": "number", "description": "Obtained class test marks (0 when absent, null when pending)" },
@@ -354,7 +367,7 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp" },
         "updatedBy": { "type": "string", "description": "Faculty or admin email/name" }
       },
-      "required": ["classTestId", "semester", "subjectId", "classId", "part", "studentId", "status", "fullMarks"]
+      "required": ["classTestId", "semester", "subjectId", "classId", "part", "scopeKey", "studentId", "status", "fullMarks"]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -400,12 +413,32 @@
         "metadata": { "type": "object", "description": "Structured key-value details for drill-down inspection" }
       },
       "required": ["timestamp", "action", "category", "severity", "actorId", "actorName", "actorRole", "summary"]
+    },
+    "TeacherScope": {
+      "title": "TeacherScope",
+      "description": "Admin-maintained projection of a teacher's assigned classes, subject parts, and form fill-up coordinator classes for strict rule-enforced read isolation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Teacher user ID matching path parameter", "maxLength": 128 },
+        "teacherId": { "type": "string", "description": "Teacher user ID", "maxLength": 128 },
+        "partKeys": { "type": "array", "description": "Assigned <subjectId>__<classId>__<part> keys" },
+        "subjectPartKeys": { "type": "array", "description": "Assigned <subjectId>__<part> keys" },
+        "studentClassIds": { "type": "array", "description": "Assigned teaching or form fill-up class IDs" },
+        "coordinatedClassIds": { "type": "array", "description": "Form fill-up coordinator class IDs" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp", "maxLength": 64 },
+        "updatedBy": { "type": "string", "description": "Admin email or name", "maxLength": 160 }
+      },
+      "required": ["teacherId", "partKeys", "subjectPartKeys", "studentClassIds", "coordinatedClassIds"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProfile",
       "description": "Registered faculty and admin users"
+    },
+    "/teacherScopes/{teacherId}": {
+      "schema": "TeacherScope",
+      "description": "Admin-maintained authorization scope projections for teacher Firestore queries"
     },
     "/subjects/{subjectId}": {
       "schema": "Subject",
@@ -421,23 +454,23 @@
     },
     "/students/{studentId}": {
       "schema": "Student",
-      "description": "Student profiles (import restricted to admin)"
+      "description": "Student profiles restricted to Admin and teachers assigned to student classId"
     },
     "/sessions/{sessionId}": {
       "schema": "AttendanceSession",
-      "description": "Attendance sessions logged by teachers"
+      "description": "Attendance sessions restricted by assigned subject/class/part scopeKey"
     },
     "/records/{recordId}": {
       "schema": "AttendanceRecord",
-      "description": "Detailed student attendance marks"
+      "description": "Detailed student attendance marks restricted by assigned subject/class/part scopeKey"
     },
     "/courseworkAssignments/{courseworkId}": {
       "schema": "CourseworkAssignment",
-      "description": "Student coursework assignments created by faculty"
+      "description": "Student coursework assignments restricted by assigned subject/class/part scopeKey"
     },
     "/studentEvaluations/{evaluationId}": {
       "schema": "StudentAssignmentEvaluation",
-      "description": "Individual student assignment submission statuses, marks, and teacher evaluations"
+      "description": "Individual student assignment submission statuses and marks restricted by scopeKey"
     },
     "/formFillupResponsibilities/{respId}": {
       "schema": "FormFillupResponsibility",
@@ -445,7 +478,7 @@
     },
     "/formFillupFeeConfigs/{configId}": {
       "schema": "FormFillupFeeConfig",
-      "description": "Semester-specific 9-metric form fill-up fee configuration in Tk"
+      "description": "Semester-specific 9-metric form fill-up fee configuration restricted to Admin and class coordinator"
     },
     "/formFillupRecords/{recordId}": {
       "schema": "FormFillupStudentRecord",
@@ -453,27 +486,27 @@
     },
     "/continuousAssessmentConfigs/{configId}": {
       "schema": "ContinuousAssessmentConfig",
-      "description": "Subject-wise and semester-wise T.C and P.C component weight and max marks rules"
+      "description": "Subject-wise and semester-wise T.C and P.C component rules restricted by subject-part scopeKey"
     },
     "/continuousAssessmentMarks/{markId}": {
       "schema": "ContinuousAssessmentMark",
-      "description": "Per-student continuous assessment component scores and calculated T.C or P.C marks"
+      "description": "Per-student continuous assessment marks restricted by subject/class/part scopeKey"
     },
     "/midExamConfigs/{configId}": {
       "schema": "MidExamConfig",
-      "description": "Subject-wise, part-wise, and semester-wise Mid Examination setup (title, date, full marks, pass marks)"
+      "description": "Mid Examination setup restricted by subject/class/part scopeKey"
     },
     "/midExamMarks/{markId}": {
       "schema": "StudentMidExamMark",
-      "description": "Per-student Mid Examination attendance statuses and marks"
+      "description": "Per-student Mid Examination attendance statuses and marks restricted by scopeKey"
     },
     "/classTests/{classTestId}": {
       "schema": "ClassTest",
-      "description": "Class Test definitions per subject, part, and semester"
+      "description": "Class Test definitions restricted by subject/class/part scopeKey"
     },
     "/classTestMarks/{markId}": {
       "schema": "StudentClassTestMark",
-      "description": "Per-student Class Test attendance statuses and marks summed for Continuous Assessment"
+      "description": "Per-student Class Test attendance statuses and marks restricted by scopeKey"
     },
     "/auditLogs/{logId}": {
       "schema": "AuditLog",

@@ -6,7 +6,12 @@ import bcrypt from 'bcryptjs';
 import { openAuthDatabase } from './authDb';
 import { EmailSender, PasswordResetEmailPayload } from './emailService';
 import { createAuthApiApp } from './app';
-import { GENERIC_FORGOT_PASSWORD_MESSAGE, hashResetTokenSha256 } from './passwordResetService';
+import {
+  GENERIC_FORGOT_PASSWORD_MESSAGE,
+  hashResetTokenSha256,
+  HttpError,
+  PasswordResetService,
+} from './passwordResetService';
 
 interface TestHarness {
   baseUrl: string;
@@ -15,6 +20,7 @@ interface TestHarness {
   getNow: () => number;
   close: () => Promise<void>;
   db: ReturnType<typeof openAuthDatabase>;
+  service: PasswordResetService;
 }
 
 async function createTestHarness(): Promise<TestHarness> {
@@ -28,7 +34,7 @@ async function createTestHarness(): Promise<TestHarness> {
     },
   };
 
-  const { app } = createAuthApiApp({
+  const { app, service } = createAuthApiApp({
     db,
     emailSender,
     jwtSecret: 'test-jwt-secret-key-for-unit-tests-only-32bytes',
@@ -53,6 +59,7 @@ async function createTestHarness(): Promise<TestHarness> {
     },
     getNow: () => currentNow,
     db,
+    service,
     close: () =>
       new Promise<void>(resolve => {
         server.close(() => {
@@ -383,4 +390,190 @@ describe('Password Reset System API & Security Integration', () => {
     });
     assert.equal(badIdRes.status, 400);
   });
+
+  it('restricts /api/auth/admin/sync-users strictly to the Root Admin and blocks creating non-root admin accounts', async () => {
+    // Register primary Root Admin
+    const rootReg = await fetch(`${harness.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'payelahmed70@gmail.com',
+        name: 'Engr. Payel Ahmed',
+        password: 'Root#Password2026!',
+        role: 'admin',
+      }),
+    });
+    assert.equal(rootReg.status, 201);
+    const { accessToken: rootToken, user: rootUser } = (await rootReg.json()) as any;
+
+    // Seed an approved teacher and an approved non-root secondary admin directly in DB
+    const nowIso = new Date(harness.getNow()).toISOString();
+    const passHash = await bcrypt.hash('Faculty#Pass2026', 4);
+    harness.db
+      .prepare(
+        `INSERT INTO auth_users (
+          id, email, name, role, approval_status, password_hash, token_version, password_updated_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'approved', ?, 1, ?, ?, ?)`
+      )
+      .run(
+        'usr-teacher-1',
+        'teacher1@bteb.edu.bd',
+        'Approved Teacher',
+        'teacher',
+        passHash,
+        nowIso,
+        nowIso,
+        nowIso
+      );
+    harness.db
+      .prepare(
+        `INSERT INTO auth_users (
+          id, email, name, role, approval_status, password_hash, token_version, password_updated_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'approved', ?, 1, ?, ?, ?)`
+      )
+      .run(
+        'usr-secondary-admin',
+        'deputy.admin@bteb.edu.bd',
+        'Secondary Admin',
+        'admin',
+        passHash,
+        nowIso,
+        nowIso,
+        nowIso
+      );
+
+    const teacherLogin = await fetch(`${harness.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'teacher1@bteb.edu.bd', password: 'Faculty#Pass2026' }),
+    });
+    const { accessToken: teacherToken } = (await teacherLogin.json()) as any;
+
+    const secondaryAdminLogin = await fetch(`${harness.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'deputy.admin@bteb.edu.bd', password: 'Faculty#Pass2026' }),
+    });
+    const { accessToken: secondaryAdminToken, user: secondaryAdminUser } =
+      (await secondaryAdminLogin.json()) as any;
+
+    // 1. Unauthenticated caller -> 401
+    const unauthRes = await fetch(`${harness.baseUrl}/api/auth/admin/sync-users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ users: [] }),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Approved teacher -> 403
+    const teacherRes = await fetch(`${harness.baseUrl}/api/auth/admin/sync-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${teacherToken}`,
+      },
+      body: JSON.stringify({
+        users: [{ email: 'new.faculty@bteb.edu.bd', name: 'New Faculty', role: 'teacher' }],
+      }),
+    });
+    assert.equal(teacherRes.status, 403);
+
+    // 3. Non-root backend administrator -> 403 even on teacher sync
+    const nonRootAdminRes = await fetch(`${harness.baseUrl}/api/auth/admin/sync-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secondaryAdminToken}`,
+      },
+      body: JSON.stringify({
+        users: [{ email: 'rogue.admin@bteb.edu.bd', name: 'Rogue Admin', role: 'admin' }],
+      }),
+    });
+    assert.equal(nonRootAdminRes.status, 403);
+
+    // 4. Direct service call without Root Admin actor throws 403
+    assert.throws(
+      () =>
+        harness.service.adminSyncDirectoryUser(
+          { email: 'new.faculty@bteb.edu.bd', name: 'New Faculty', role: 'teacher' },
+          secondaryAdminUser
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 403
+    );
+
+    // 5. Even Root Admin cannot create another admin account via sync-users (403 + atomic rollback)
+    const createOtherAdminRes = await fetch(`${harness.baseUrl}/api/auth/admin/sync-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${rootToken}`,
+      },
+      body: JSON.stringify({
+        users: [
+          {
+            id: 'usr-batch-teacher',
+            email: 'batch.teacher@bteb.edu.bd',
+            name: 'Batch Teacher',
+            role: 'teacher',
+            approvalStatus: 'approved',
+          },
+          {
+            id: 'usr-extra-admin',
+            email: 'extra.admin@bteb.edu.bd',
+            name: 'Extra Admin',
+            role: 'admin',
+            approvalStatus: 'approved',
+          },
+        ],
+      }),
+    });
+    assert.equal(createOtherAdminRes.status, 403);
+    assert.equal(harness.service.findUserByEmail('batch.teacher@bteb.edu.bd'), undefined);
+    assert.equal(harness.service.findUserByEmail('extra.admin@bteb.edu.bd'), undefined);
+
+    // 6. Direct service call creating non-root admin throws 403 even with Root Admin actor
+    assert.throws(
+      () =>
+        harness.service.adminSyncDirectoryUser(
+          { email: 'extra.admin@bteb.edu.bd', name: 'Extra Admin', role: 'admin' },
+          rootUser
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 403
+    );
+
+    // 7. Root Admin syncing valid teacher accounts succeeds cleanly
+    const validSyncRes = await fetch(`${harness.baseUrl}/api/auth/admin/sync-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${rootToken}`,
+      },
+      body: JSON.stringify({
+        users: [
+          {
+            id: 'usr-synced-teacher',
+            email: 'synced.teacher@bteb.edu.bd',
+            name: 'Synced Teacher',
+            role: 'teacher',
+            approvalStatus: 'approved',
+          },
+          {
+            id: 'admin-payel',
+            email: 'payelahmed70@gmail.com',
+            name: 'Engr. Payel Ahmed',
+            role: 'admin',
+            approvalStatus: 'approved',
+          },
+        ],
+      }),
+    });
+    assert.equal(validSyncRes.status, 200);
+    const validSyncJson = (await validSyncRes.json()) as any;
+    assert.equal(validSyncJson.syncedCount, 2);
+
+    const syncedTeacher = harness.service.findUserByEmail('synced.teacher@bteb.edu.bd');
+    assert.equal(syncedTeacher?.role, 'teacher');
+    assert.equal(syncedTeacher?.approval_status, 'approved');
+  });
 });
+

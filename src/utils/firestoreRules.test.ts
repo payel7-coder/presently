@@ -49,7 +49,7 @@ test('firestore.rules prevents unverified email spoofing, self-admin escalation,
   const usersSectionMatch = /match \/users\/\{userId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
   assert.ok(usersSectionMatch, 'Expected match /users/{userId} block');
   const usersBlock = usersSectionMatch[1];
-  assert.match(usersBlock, /allow get:\s*if\s*isAdmin\(\)\s*\|\|\s*isOwner\(userId\)/);
+  assert.match(usersBlock, /allow get:\s*if\s*isValidId\(userId\)\s*&&\s*\(isAdmin\(\)\s*\|\|\s*isOwner\(userId\)\)/);
   assert.match(usersBlock, /allow list:\s*if\s*isAdmin\(\)/);
 
   // Self-registration without verified root must lock role == 'teacher' and approvalStatus == 'pending'
@@ -70,7 +70,7 @@ test('firestore.rules enforces immutable audit logs and object-level assignment/
   assert.match(auditBlock, /incoming\(\)\.actorId\s*==\s*request\.auth\.uid/);
   assert.match(auditBlock, /resource\.data\.actorId\s*==\s*request\.auth\.uid/);
 
-  // Form fill-up fee configs and CA configs are strictly admin-written
+  // Form fill-up fee configs, CA configs, students, subjects, and classes are strictly admin-written
   for (const adminOnlyCol of ['formFillupFeeConfigs', 'continuousAssessmentConfigs', 'students', 'subjects', 'classes']) {
     const colMatch = new RegExp(`match /${adminOnlyCol}/\\{[^}]+\\} \\{([\\s\\S]*?)\\n\\s{4}\\}`).exec(rulesText);
     assert.ok(colMatch, `Expected match block for /${adminOnlyCol}`);
@@ -87,3 +87,131 @@ test('firestore.rules enforces immutable audit logs and object-level assignment/
   assert.match(rulesText, /\^https:\/\/\.\*/);
   assert.match(rulesText, /\^data:image\/\(png\|jpeg\|jpg\|webp\|gif\);base64,/);
 });
+
+test('firestore.rules prohibits blanket isApprovedUser() reads on student PII, attendance, coursework, and marks', () => {
+  const restrictedCollections = [
+    'users',
+    'teacherScopes',
+    'assignments',
+    'students',
+    'sessions',
+    'records',
+    'courseworkAssignments',
+    'studentEvaluations',
+    'formFillupResponsibilities',
+    'formFillupFeeConfigs',
+    'formFillupRecords',
+    'continuousAssessmentConfigs',
+    'continuousAssessmentMarks',
+    'midExamConfigs',
+    'midExamMarks',
+    'classTests',
+    'classTestMarks',
+    'auditLogs',
+  ];
+
+  for (const colName of restrictedCollections) {
+    const colMatch = new RegExp(`match /${colName}/\\{[^}]+\\} \\{([\\s\\S]*?)\\n\\s{4}\\}`).exec(rulesText);
+    assert.ok(colMatch, `Expected match block for /${colName}`);
+    const block = colMatch[1];
+    assert.equal(
+      /allow\s+(?:read|get|list)\s*:\s*if\s*isApprovedUser\(\)/.test(block),
+      false,
+      `Collection /${colName} must NOT allow blanket isApprovedUser() reads`
+    );
+  }
+
+  // Only curriculum catalog collections (/classes and /subjects) allow approved-user reads
+  for (const catalogCol of ['classes', 'subjects']) {
+    const colMatch = new RegExp(`match /${catalogCol}/\\{[^}]+\\} \\{([\\s\\S]*?)\\n\\s{4}\\}`).exec(rulesText);
+    assert.ok(colMatch, `Expected match block for /${catalogCol}`);
+    assert.match(colMatch[1], /allow read:\s*if\s*isApprovedUser\(\);/);
+  }
+});
+
+test('firestore.rules enforces teacherScopes projection isolation, part-level scopeKey list rules, and parent session checks', () => {
+  // /teacherScopes/{teacherId} is strictly admin-written, owner-readable for approved teachers
+  const scopesMatch = /match \/teacherScopes\/\{teacherId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(scopesMatch, 'Expected match /teacherScopes/{teacherId} block');
+  const scopesBlock = scopesMatch[1];
+  assert.match(scopesBlock, /allow get:\s*if\s*isValidId\(teacherId\)\s*&&\s*\(isAdmin\(\)\s*\|\|\s*\(isApprovedTeacher\(\)\s*&&\s*isOwner\(teacherId\)\)\)/);
+  assert.match(scopesBlock, /allow list:\s*if\s*isAdmin\(\);/);
+  assert.match(scopesBlock, /allow create, update:\s*if\s*isAdmin\(\)/);
+  assert.match(scopesBlock, /allow delete:\s*if\s*isAdmin\(\)/);
+
+  // /students list & get restricted to teacherScopeDoc().studentClassIds
+  const studentsMatch = /match \/students\/\{studentId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(studentsMatch);
+  assert.match(studentsMatch[1], /existing\(\)\.classId in teacherScopeDoc\(\)\.studentClassIds/);
+  assert.match(studentsMatch[1], /resource\.data\.classId in teacherScopeDoc\(\)\.studentClassIds/);
+
+  // /formFillupFeeConfigs and /formFillupRecords list & get restricted to coordinatedClassIds
+  for (const ffCol of ['formFillupFeeConfigs', 'formFillupRecords']) {
+    const ffMatch = new RegExp(`match /${ffCol}/\\{[^}]+\\} \\{([\\s\\S]*?)\\n\\s{4}\\}`).exec(rulesText);
+    assert.ok(ffMatch);
+    assert.match(ffMatch[1], /resource\.data\.classId in teacherScopeDoc\(\)\.coordinatedClassIds/);
+  }
+
+  // /continuousAssessmentConfigs restricted to subjectPartKeys
+  const caCfgMatch = /match \/continuousAssessmentConfigs\/\{configId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(caCfgMatch);
+  assert.match(caCfgMatch[1], /resource\.data\.scopeKey in teacherScopeDoc\(\)\.subjectPartKeys/);
+
+  // All 9 part-scoped operational collections must enforce resource.data.scopeKey in teacherScopeDoc().partKeys on list
+  const partScopedCols = [
+    'sessions',
+    'records',
+    'courseworkAssignments',
+    'studentEvaluations',
+    'continuousAssessmentMarks',
+    'midExamConfigs',
+    'midExamMarks',
+    'classTests',
+    'classTestMarks',
+  ];
+  for (const colName of partScopedCols) {
+    const colMatch = new RegExp(`match /${colName}/\\{[^}]+\\} \\{([\\s\\S]*?)\\n\\s{4}\\}`).exec(rulesText);
+    assert.ok(colMatch, `Expected match block for /${colName}`);
+    assert.match(
+      colMatch[1],
+      /allow list:\s*if\s*isAdmin\(\)\s*\n\s*\|\|\s*\(isApprovedTeacher\(\)\s*&&\s*hasTeacherScopeDoc\(\)\s*&&\s*resource\.data\.scopeKey in teacherScopeDoc\(\)\.partKeys\);/,
+      `Collection /${colName} must isolate allow list to teacherScopeDoc().partKeys`
+    );
+  }
+
+  // Attendance records must cross-validate parent session via getAfter on writes
+  const recMatch = /match \/records\/\{recordId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(recMatch);
+  assert.match(recMatch[1], /existsAfter\([^\n]*\/sessions\//);
+  assert.match(recMatch[1], /getAfter\([^\n]*\/sessions\//);
+
+  // Session updates must pin subjectId, classId, and partOf
+  const sesMatch = /match \/sessions\/\{sessionId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(sesMatch);
+  assert.match(sesMatch[1], /partOf\(incoming\(\)\)\s*==\s*partOf\(existing\(\)\)/);
+
+  // Coursework deletion must verify active assignment (not just creator uid)
+  const cwMatch = /match \/courseworkAssignments\/\{courseworkId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(cwMatch);
+  const cwDeleteSegment = cwMatch[1].split('allow delete:')[1] || '';
+  assert.match(cwDeleteSegment, /isAssignedPartTeacher\(existing\(\)\.subjectId, existing\(\)\.classId, existing\(\)\.part\)/);
+  assert.equal(/existing\(\)\.teacherId\s*==\s*request\.auth\.uid/.test(cwDeleteSegment), false);
+});
+
+test('public AuthScreen and README do not expose demo credentials or hardcoded passwords', () => {
+  const readmeText = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
+  const authScreenText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AuthScreen.tsx'),
+    'utf8'
+  );
+
+  assert.equal(readmeText.includes('Demo Credentials'), false);
+  assert.equal(readmeText.includes('Default Password'), false);
+  assert.equal(readmeText.includes('Polytechnic@2022'), false);
+  assert.equal(readmeText.includes('payelahmed70@gmail.com'), false);
+
+  assert.equal(authScreenText.includes('payelahmed70@gmail.com'), false);
+  assert.equal(authScreenText.includes('Polytechnic@2022'), false);
+});
+
+

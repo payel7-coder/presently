@@ -3,7 +3,12 @@ import rateLimit from 'express-rate-limit';
 import { type DatabaseSync } from 'node:sqlite';
 import { openAuthDatabase } from './authDb.ts';
 import { createNodemailerSender, type EmailSender } from './emailService.ts';
-import { HttpError, PasswordResetService, type PublicAuthUser } from './passwordResetService.ts';
+import {
+  HttpError,
+  isRootAdminUser,
+  PasswordResetService,
+  type PublicAuthUser,
+} from './passwordResetService.ts';
 
 export interface CreateServerAppOptions {
   db?: DatabaseSync;
@@ -176,9 +181,9 @@ export function createAuthApiApp(options: CreateServerAppOptions = {}): {
     }
   };
 
-  const requireAdmin = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    if (!req.authUser || req.authUser.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+  const requireRootAdmin = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (!isRootAdminUser(req.authUser)) {
+      res.status(403).json({ error: 'Only the Root Administrator can access this resource.' });
       return;
     }
     next();
@@ -278,30 +283,13 @@ export function createAuthApiApp(options: CreateServerAppOptions = {}): {
     '/api/auth/admin/sync-users',
     noStore,
     requireAuth,
-    requireAdmin,
+    requireRootAdmin,
     (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        const usersList = Array.isArray(req.body?.users) ? req.body.users : [];
-        if (usersList.length > 500) {
-          throw new HttpError(400, 'Batch sync limit exceeded (max 500 users).');
+        if (!Array.isArray(req.body?.users)) {
+          throw new HttpError(400, 'Request body must include a users array.');
         }
-        const synced: PublicAuthUser[] = [];
-        for (const item of usersList) {
-          if (item && typeof item.email === 'string') {
-            synced.push(
-              service.adminSyncDirectoryUser({
-                id: typeof item.id === 'string' ? item.id : '',
-                email: item.email,
-                name: typeof item.name === 'string' ? item.name : '',
-                role: item.role === 'admin' ? 'admin' : 'teacher',
-                approvalStatus:
-                  item.approvalStatus === 'pending' || item.approvalStatus === 'rejected'
-                    ? item.approvalStatus
-                    : 'approved',
-              })
-            );
-          }
-        }
+        const synced = service.adminSyncDirectoryBatch(req.body.users, req.authUser);
         res.status(200).json({ syncedCount: synced.length });
       } catch (err) {
         next(err);

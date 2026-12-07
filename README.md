@@ -65,7 +65,7 @@ Presently is a modern, high-speed educational platform built with **React 19**, 
    npm install
    ```
 
-3. Configure environment variables (optional for local demo):
+3. Configure environment variables:
    ```bash
    cp .env.example .env
    ```
@@ -97,17 +97,11 @@ npm run build
 
 ---
 
-## 👥 Demo Credentials (1-Click Login)
+## 🔐 Authentication & Access Governance
 
-The system includes pre-configured institutional faculty and administration accounts for testing:
-
-| Role | Name | Email | Default Password |
-|---|---|---|---|
-| **Admin** | Engr. Payel Ahmed | `payelahmed70@gmail.com` | `Polytechnic@2022` |
-| **Admin (Principal)** | Engr. Md. Rafiqul Islam | `principal@polytechnic.bteb.gov.bd` | `Polytechnic@2022` |
-| **Teacher (HoD CST)** | Engr. Tanvir Ahmed | `tanvir.cst@polytechnic.bteb.gov.bd` | `Polytechnic@2022` |
-| **Teacher (Instructor)** | Ms. Nusrat Jahan | `nusrat.cst@polytechnic.bteb.gov.bd` | `Polytechnic@2022` |
-| **Teacher (Instructor)** | Engr. Kazi Hasan Mahmud | `hasan.cst@polytechnic.bteb.gov.bd` | `Polytechnic@2022` |
+- **Firebase Authentication**: Faculty and administrators authenticate directly through Firebase Email/Password sign-in.
+- **Admin Approval Gate**: Self-registered faculty accounts enter as pending Teacher profiles and remain blocked until explicitly approved by an administrator.
+- **Root Administrator Control**: Only the designated Root Administrator can grant or revoke Administrator privileges.
 
 ---
 
