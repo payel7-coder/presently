@@ -688,11 +688,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               return (
                 <div
                   key={assignment.id}
-                  className="bg-white rounded-xl p-5 border border-slate-200 hover:border-slate-300 transition-colors flex flex-col justify-between"
+                  data-testid="subject-card"
+                  className="bg-white rounded-xl p-5 border border-slate-200 hover:border-slate-300 transition-colors flex flex-col justify-between min-w-0 overflow-hidden"
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-2.5">
-                      <div className="flex items-center gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="flex items-center justify-between gap-2 mb-2.5 min-w-0">
+                      <div className="flex items-center gap-2 text-xs shrink-0">
                         <span className="font-mono font-semibold text-slate-700">
                           {subject.code}
                         </span>
@@ -707,7 +708,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                           {part === 'practical' ? 'Practical' : 'Theory'}
                         </span>
                       </div>
-                      <span className="text-xs text-slate-500 truncate">
+                      <span className="text-xs text-slate-500 truncate min-w-0">
                         {classGroup.name} · {classGroup.section}
                       </span>
                     </div>
@@ -752,11 +753,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-5 pt-3.5 border-t border-slate-100 flex items-center gap-2">
+                  <div className="mt-5 pt-3.5 border-t border-slate-100 space-y-2 min-w-0">
                     <button
                       type="button"
                       onClick={() => onStartAttendance(subject.id, part, todaySession ? today : undefined)}
-                      className={`flex-1 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      className={`w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                         todaySession
                           ? 'bg-slate-900 hover:bg-slate-800 text-white'
                           : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -764,67 +765,74 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     >
                       {todaySession ? (
                         <>
-                          <Pencil className="w-3.5 h-3.5" />
+                          <Pencil className="w-3.5 h-3.5 shrink-0" />
                           <span>Edit Attendance</span>
                         </>
                       ) : (
                         <>
                           <span>Take Attendance</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                         </>
                       )}
                     </button>
-                    {onOpenAssignments && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenAssignments(subject.id, part)}
-                        className="h-9 w-9 inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors shrink-0"
-                        title="Manage coursework assignments & student evaluations"
-                        aria-label={`Assignments for ${subject.name} (${part})`}
-                      >
-                        <ClipboardList className="w-4 h-4" />
-                      </button>
-                    )}
-                    {onOpenClassTests && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenClassTests(subject.id, part)}
-                        className="h-9 w-9 inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors shrink-0"
-                        title="Enter Class Test marks for this subject"
-                        aria-label={`Class Tests for ${subject.name} (${part})`}
-                      >
-                        <ClipboardCheck className="w-4 h-4" />
-                      </button>
-                    )}
-                    {onOpenMidExam && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenMidExam(subject.id, part)}
-                        className="h-9 w-9 inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors shrink-0"
-                        title="Input Mid Exam marks for this subject"
-                        aria-label={`Mid Exam marks for ${subject.name} (${part})`}
-                      >
-                        <FileCheck2 className="w-4 h-4" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setPdfModalSubject({ subject, classGroup, part })}
-                      className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
-                      title="Download official BTEB PDF attendance register"
+
+                    <div
+                      data-testid="subject-card-actions"
+                      className="flex flex-wrap items-center gap-1.5 w-full min-w-0"
                     >
-                      <FileText className="w-3.5 h-3.5 text-slate-500" />
-                      <span>PDF</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onViewReports(subject.id, part)}
-                      className="h-9 w-9 inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors shrink-0"
-                      title="View reports & student performance trends"
-                      aria-label="View subject reports"
-                    >
-                      <TrendingUp className="w-4 h-4" />
-                    </button>
+                      {onOpenAssignments && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAssignments(subject.id, part)}
+                          className="h-9 flex-1 min-w-[36px] inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors"
+                          title="Manage coursework assignments & student evaluations"
+                          aria-label={`Assignments for ${subject.name} (${part})`}
+                        >
+                          <ClipboardList className="w-4 h-4 shrink-0" />
+                        </button>
+                      )}
+                      {onOpenClassTests && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenClassTests(subject.id, part)}
+                          className="h-9 flex-1 min-w-[36px] inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors"
+                          title="Enter Class Test marks for this subject"
+                          aria-label={`Class Tests for ${subject.name} (${part})`}
+                        >
+                          <ClipboardCheck className="w-4 h-4 shrink-0" />
+                        </button>
+                      )}
+                      {onOpenMidExam && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMidExam(subject.id, part)}
+                          className="h-9 flex-1 min-w-[36px] inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors"
+                          title="Input Mid Exam marks for this subject"
+                          aria-label={`Mid Exam marks for ${subject.name} (${part})`}
+                        >
+                          <FileCheck2 className="w-4 h-4 shrink-0" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPdfModalSubject({ subject, classGroup, part })}
+                        className="h-9 flex-1 min-w-[64px] inline-flex items-center justify-center gap-1.5 px-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
+                        title="Download official BTEB PDF attendance register"
+                        aria-label={`Download PDF register for ${subject.name} (${part})`}
+                      >
+                        <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onViewReports(subject.id, part)}
+                        className="h-9 flex-1 min-w-[36px] inline-flex items-center justify-center bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-lg transition-colors"
+                        title="View reports & student performance trends"
+                        aria-label={`View reports for ${subject.name} (${part})`}
+                      >
+                        <TrendingUp className="w-4 h-4 shrink-0" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
