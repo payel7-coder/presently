@@ -1040,3 +1040,23 @@ export function exportSemesterResultsToCSV(params: {
 
   return rows.join('\n');
 }
+
+/**
+ * Firestore enforces a strict limit of 20 `get()` / `exists()` rule evaluations per `writeBatch`.
+ * Each `semesterResults` write checks `/students/{studentId}` (and `/users/{uid}` for non-root admins),
+ * so batching at most 4 records per `writeBatch` keeps rule lookups safely below 20.
+ */
+export const SEMESTER_RESULT_FIRESTORE_BATCH_SIZE = 4;
+
+export function chunkSemesterResultWrites<T>(
+  items: readonly T[],
+  batchSize: number = SEMESTER_RESULT_FIRESTORE_BATCH_SIZE
+): T[][] {
+  const safeSize = Math.max(1, Math.min(20, Math.floor(batchSize) || SEMESTER_RESULT_FIRESTORE_BATCH_SIZE));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    chunks.push(items.slice(i, i + safeSize));
+  }
+  return chunks;
+}
+

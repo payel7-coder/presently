@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildSemesterResultId,
   canUserManageSemesterResults,
+  chunkSemesterResultWrites,
   exportSemesterResultsToCSV,
   extractBaseSubjectCode,
   extractReferredComponent,
@@ -10,6 +11,7 @@ import {
   parseReferredSubjectCodesInput,
   projectStudentSemesterSummaryWithDraft,
   resolveReferredSubjectDetails,
+  SEMESTER_RESULT_FIRESTORE_BATCH_SIZE,
   setReferredCodeComponent,
   summarizeBatchSemesterResults,
   summarizeStudentSemesterResults,
@@ -491,4 +493,17 @@ test('exportSemesterResultsToCSV neutralizes spreadsheet formula injection and o
   assert.ok(csv.includes('"\'+SUM(1,1)"'));
   assert.ok(csv.includes('"N/A (Referred)"'));
   assert.ok(csv.includes('"1st, 2nd: 25911(T), 25921(P)"'));
+});
+
+test('chunkSemesterResultWrites caps writeBatch chunks to stay under Firestore 20-lookup rule limit', () => {
+  assert.equal(SEMESTER_RESULT_FIRESTORE_BATCH_SIZE <= 4, true);
+  const items = Array.from({ length: 15 }, (_, idx) => ({ id: `sem-${idx + 1}` }));
+  const chunks = chunkSemesterResultWrites(items);
+  assert.equal(chunks.length, 4);
+  assert.deepEqual(
+    chunks.map(c => c.length),
+    [4, 4, 4, 3]
+  );
+  assert.equal(chunks.flat().length, 15);
+  assert.deepEqual(chunkSemesterResultWrites([]), []);
 });

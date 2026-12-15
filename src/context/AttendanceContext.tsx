@@ -132,6 +132,7 @@ import {
 } from '../utils/scopeLogic';
 import {
   canUserManageSemesterResults,
+  chunkSemesterResultWrites,
   compareSemesterLabels,
   SemesterResultDraftInput,
   validateSemesterResultDraft,
@@ -3654,11 +3655,14 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const normalized = validation.normalized;
-    const existing = semesterResults.find(r => r.id === normalized.id);
+    let existing = semesterResults.find(r => r.id === normalized.id);
     const nowIso = new Date().toISOString();
-    const actorLabel = currentUser.email || currentUser.name || 'Admin';
+    const activeUid =
+      !isDevPreview && auth.currentUser?.uid ? auth.currentUser.uid : currentUser.id;
+    const actorLabel =
+      (!isDevPreview && auth.currentUser?.email) || currentUser.email || currentUser.name || 'Admin';
 
-    const nextDoc: StudentSemesterResult = {
+    const buildSinglePayloadDoc = (baseExisting?: StudentSemesterResult): StudentSemesterResult => ({
       id: normalized.id,
       studentId: normalized.studentId,
       classId: normalized.classId,
@@ -3674,29 +3678,55 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       ...(normalized.academicYear ? { academicYear: normalized.academicYear } : {}),
       ...(normalized.examSession ? { examSession: normalized.examSession } : {}),
       ...(normalized.remarks ? { remarks: normalized.remarks } : {}),
-      enteredBy: existing?.enteredBy || actorLabel,
-      enteredById: existing?.enteredById || currentUser.id,
-      enteredAt: existing?.enteredAt || nowIso,
+      enteredBy: baseExisting?.enteredBy || actorLabel,
+      enteredById: baseExisting?.enteredById || activeUid,
+      enteredAt: baseExisting?.enteredAt || nowIso,
       updatedBy: actorLabel,
-      updatedById: currentUser.id,
+      updatedById: activeUid,
       updatedAt: nowIso,
-    };
+    });
+
+    let nextDoc = buildSinglePayloadDoc(existing);
 
     if (!isDevPreview) {
-      try {
-        const cleanPayload: Record<string, unknown> = { ...nextDoc };
+      const writeSingleDoc = async (docToSave: StudentSemesterResult) => {
+        const cleanPayload: Record<string, unknown> = { ...docToSave };
         Object.keys(cleanPayload).forEach(k => cleanPayload[k] === undefined && delete cleanPayload[k]);
-        await setDoc(doc(db, 'semesterResults', nextDoc.id), cleanPayload);
-      } catch (err) {
-        const info = buildFirestoreErrorInfo(
-          err,
-          existing ? OperationType.UPDATE : OperationType.CREATE,
-          `semesterResults/${nextDoc.id}`
-        );
-        console.error('Firestore saveSemesterResult rejected:', info);
-        throw new Error(
-          'Backend database denied this semester result write. Please verify your administrator authorization and input values.'
-        );
+        await setDoc(doc(db, 'semesterResults', docToSave.id), cleanPayload);
+      };
+
+      try {
+        await writeSingleDoc(nextDoc);
+      } catch (err: any) {
+        let retried = false;
+        if (!existing) {
+          try {
+            const serverSnap = await getDoc(doc(db, 'semesterResults', nextDoc.id));
+            if (serverSnap.exists()) {
+              existing = {
+                id: serverSnap.id,
+                ...(serverSnap.data() as Record<string, any>),
+              } as StudentSemesterResult;
+              nextDoc = buildSinglePayloadDoc(existing);
+              await writeSingleDoc(nextDoc);
+              retried = true;
+            }
+          } catch {
+            // Fall through to structured error reporting below
+          }
+        }
+        if (!retried) {
+          const info = buildFirestoreErrorInfo(
+            err,
+            existing ? OperationType.UPDATE : OperationType.CREATE,
+            `semesterResults/${nextDoc.id}`
+          );
+          console.error('Firestore saveSemesterResult rejected:', info);
+          const errCode = err?.code ? `${err.code}: ` : '';
+          throw new Error(
+            `Backend database denied this semester result write (${errCode}${err?.message || 'Permission denied'}). Verify your administrator authorization and input values.`
+          );
+        }
       }
     }
 
@@ -3748,7 +3778,10 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const nowIso = new Date().toISOString();
-    const actorLabel = currentUser.email || currentUser.name || 'Admin';
+    const activeUid =
+      !isDevPreview && auth.currentUser?.uid ? auth.currentUser.uid : currentUser.id;
+    const actorLabel =
+      (!isDevPreview && auth.currentUser?.email) || currentUser.email || currentUser.name || 'Admin';
     const studentById = new Map(students.map(s => [s.id, s]));
     const existingById = new Map(semesterResults.map(r => [r.id, r]));
     const docsById = new Map<string, StudentSemesterResult>();
@@ -3794,10 +3827,10 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         ...(normalized.examSession ? { examSession: normalized.examSession } : {}),
         ...(normalized.remarks ? { remarks: normalized.remarks } : {}),
         enteredBy: existing?.enteredBy || actorLabel,
-        enteredById: existing?.enteredById || currentUser.id,
+        enteredById: existing?.enteredById || activeUid,
         enteredAt: existing?.enteredAt || nowIso,
         updatedBy: actorLabel,
-        updatedById: currentUser.id,
+        updatedById: activeUid,
         updatedAt: nowIso,
       };
       docsById.set(nextDoc.id, nextDoc);
@@ -3807,35 +3840,113 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (savedDocs.length === 0) return [];
 
     if (!isDevPreview) {
+      const commitChunk = async (chunkToCommit: StudentSemesterResult[]) => {
+        const batch = writeBatch(db);
+        chunkToCommit.forEach(docItem => {
+          const cleanPayload: Record<string, unknown> = { ...docItem };
+          Object.keys(cleanPayload).forEach(
+            k => cleanPayload[k] === undefined && delete cleanPayload[k]
+          );
+          batch.set(doc(db, 'semesterResults', docItem.id), cleanPayload);
+        });
+        await batch.commit();
+      };
+
+      const committedDocs: StudentSemesterResult[] = [];
+      const chunks = chunkSemesterResultWrites(savedDocs);
+
       try {
-        for (let i = 0; i < savedDocs.length; i += 400) {
-          const chunk = savedDocs.slice(i, i + 400);
-          const batch = writeBatch(db);
-          chunk.forEach(docItem => {
-            const cleanPayload: Record<string, unknown> = { ...docItem };
-            Object.keys(cleanPayload).forEach(
-              k => cleanPayload[k] === undefined && delete cleanPayload[k]
+        for (const chunk of chunks) {
+          try {
+            await commitChunk(chunk);
+            committedDocs.push(...chunk);
+          } catch (chunkErr: any) {
+            // If an uncached existing server doc exists (e.g. listener had not synced it yet),
+            // hydrate immutable enteredBy/enteredById/enteredAt fields and retry this small chunk once.
+            let hydratedAny = false;
+            const repairedChunk = await Promise.all(
+              chunk.map(async docItem => {
+                if (existingById.has(docItem.id)) return docItem;
+                try {
+                  const serverSnap = await getDoc(doc(db, 'semesterResults', docItem.id));
+                  if (serverSnap.exists()) {
+                    const serverData = serverSnap.data() as Partial<StudentSemesterResult>;
+                    if (serverData.enteredById && serverData.enteredAt) {
+                      hydratedAny = true;
+                      const merged: StudentSemesterResult = {
+                        ...docItem,
+                        enteredBy: serverData.enteredBy || docItem.enteredBy,
+                        enteredById: serverData.enteredById,
+                        enteredAt: serverData.enteredAt,
+                      };
+                      docsById.set(merged.id, merged);
+                      return merged;
+                    }
+                  }
+                } catch {
+                  // Ignore read probe failure and surface original write error below
+                }
+                return docItem;
+              })
             );
-            batch.set(doc(db, 'semesterResults', docItem.id), cleanPayload);
-          });
-          await batch.commit();
+
+            if (hydratedAny) {
+              await commitChunk(repairedChunk);
+              committedDocs.push(...repairedChunk);
+            } else {
+              throw chunkErr;
+            }
+          }
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (committedDocs.length > 0) {
+          setSemesterResults(prev => {
+            const next = new Map(prev.map(r => [r.id, r]));
+            committedDocs.forEach(docItem => next.set(docItem.id, docItem));
+            return Array.from(next.values());
+          });
+        }
         const info = buildFirestoreErrorInfo(
           err,
           OperationType.WRITE,
           'semesterResults/batch'
         );
         console.error('Firestore saveSemesterResultsBatch rejected:', info);
+
+        let extraHint = '';
+        try {
+          const uniqueStudentsInBatch = Array.from(new Set(savedDocs.map(d => d.studentId))).slice(0, 4);
+          const studentChecks = await Promise.all(
+            uniqueStudentsInBatch.map(async sid => {
+              const sSnap = await getDoc(doc(db, 'students', sid));
+              const localStu = studentById.get(sid);
+              if (!sSnap.exists()) {
+                return `Student Roll ${localStu?.rollNumber || sid} is missing from Firestore /students.`;
+              }
+              const remoteClassId = (sSnap.data() as any)?.classId;
+              if (localStu && remoteClassId !== localStu.classId) {
+                return `Student Roll ${localStu.rollNumber} classId mismatch (local=${localStu.classId}, db=${remoteClassId}).`;
+              }
+              return null;
+            })
+          );
+          const firstHint = studentChecks.find(Boolean);
+          if (firstHint) extraHint = ` ${firstHint}`;
+        } catch {
+          // Ignore secondary diagnostic probe errors
+        }
+
+        const errCode = err?.code ? `${err.code}: ` : '';
         throw new Error(
-          'Backend database denied batch semester result import. Verify administrator credentials and BTEB notice data.'
+          `Backend database denied batch semester result import (${errCode}${err?.message || 'Permission denied'}).${extraHint} Verify administrator credentials and BTEB notice data.`
         );
       }
     }
 
+    const finalDocs = Array.from(docsById.values());
     setSemesterResults(prev => {
       const next = new Map(prev.map(r => [r.id, r]));
-      savedDocs.forEach(docItem => next.set(docItem.id, docItem));
+      finalDocs.forEach(docItem => next.set(docItem.id, docItem));
       return Array.from(next.values());
     });
 
@@ -3870,7 +3981,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       },
     });
 
-    return savedDocs;
+    return finalDocs;
   };
 
   const deleteSemesterResult = async (resultId: string): Promise<void> => {
