@@ -15,6 +15,7 @@ import {
   User,
 } from '../types/attendance';
 import { StudentProfileDossier } from './studentProfileLogic';
+import { summarizeStudentSemesterResults } from './semesterResultLogic';
 
 test('drawInstitutionalPdfHeader renders Model Institute of Science and Technology and Department of Computer Science & Technology', () => {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -159,6 +160,7 @@ test('generateStudentDossierPDF includes institute and department header lines',
     subjectRows: [],
     attendanceHistory: [],
     courseworkHistory: [],
+    semesterResultSummary: summarizeStudentSemesterResults(student.id, []),
     totalCreditsEnrolled: 16,
     eligibleSubjectsCount: 4,
     atRiskSubjectsCount: 0,

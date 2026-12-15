@@ -28,6 +28,7 @@ import {
   StudentClassTestMark,
   StudentContinuousAssessmentMark,
   StudentMidExamMark,
+  StudentSemesterResult,
   Subject,
   SubjectAssignment,
   SubjectPart,
@@ -129,6 +130,12 @@ import {
   haveTeacherScopeArraysChanged,
   normalizeSubjectPart,
 } from '../utils/scopeLogic';
+import {
+  canUserManageSemesterResults,
+  compareSemesterLabels,
+  SemesterResultDraftInput,
+  validateSemesterResultDraft,
+} from '../utils/semesterResultLogic';
 import { db, auth } from '../firebase/config';
 import {
   collection,
@@ -186,6 +193,7 @@ interface AttendanceContextType {
   formFillupResponsibilities: FormFillupResponsibility[];
   formFillupFeeConfigs: FormFillupFeeConfig[];
   formFillupRecords: FormFillupStudentRecord[];
+  semesterResults: StudentSemesterResult[];
   continuousAssessmentConfigs: ContinuousAssessmentConfig[];
   continuousAssessmentMarks: StudentContinuousAssessmentMark[];
   midExamConfigs: MidExamConfig[];
@@ -299,6 +307,11 @@ interface AttendanceContextType {
     }>,
     feeConfigOverride?: FormFillupFeeConfig
   ) => Promise<void>;
+
+  // Official Semester Result Entry actions (Admin write; backend-authenticated)
+  saveSemesterResult: (input: SemesterResultDraftInput) => Promise<StudentSemesterResult>;
+  saveSemesterResultsBatch: (inputs: SemesterResultDraftInput[]) => Promise<StudentSemesterResult[]>;
+  deleteSemesterResult: (resultId: string) => Promise<void>;
 
   // Continuous Assessment (T.C / P.C) actions
   saveContinuousAssessmentConfig: (input: {
@@ -485,6 +498,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [formFillupResponsibilities, setFormFillupResponsibilities] = useState<FormFillupResponsibility[]>([]);
   const [formFillupFeeConfigs, setFormFillupFeeConfigs] = useState<FormFillupFeeConfig[]>([]);
   const [formFillupRecords, setFormFillupRecords] = useState<FormFillupStudentRecord[]>([]);
+  const [semesterResults, setSemesterResults] = useState<StudentSemesterResult[]>(
+    () => devPreviewDataRef.current?.semesterResults || []
+  );
   const [continuousAssessmentConfigs, setContinuousAssessmentConfigs] = useState<ContinuousAssessmentConfig[]>(
     () => devPreviewDataRef.current?.continuousAssessmentConfigs || []
   );
@@ -522,6 +538,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setFormFillupResponsibilities([]);
     setFormFillupFeeConfigs([]);
     setFormFillupRecords([]);
+    setSemesterResults([]);
     setContinuousAssessmentConfigs([]);
     setContinuousAssessmentMarks([]);
     setMidExamConfigs([]);
@@ -792,6 +809,66 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       values: classIds,
       onData: setStudents,
       onError: err => console.warn('Scoped students listener fallback:', err),
+    });
+  }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, studentClassScopeKey]);
+
+  // Scoped Semester Results listener (Admins read all; Teachers read strictly scoped studentClassIds)
+  useEffect(() => {
+    if (isDevPreview) return;
+    if (!listenerAuthUserId || !listenerHasToken || studentClassScopeKey === '__PENDING__') {
+      setSemesterResults([]);
+      return;
+    }
+
+    const mapSemesterResult = (id: string, raw: Record<string, any>): StudentSemesterResult => {
+      const codes = Array.isArray(raw.referredSubjectCodes)
+        ? raw.referredSubjectCodes.map((c: unknown) => String(c || '').trim()).filter(Boolean)
+        : [];
+      const refSemesters = Array.isArray(raw.referredSemesters)
+        ? raw.referredSemesters.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+        : undefined;
+      return {
+        id,
+        ...raw,
+        status: raw.status === 'referred' ? 'referred' : 'passed',
+        gpa:
+          typeof raw.gpa === 'number' && Number.isFinite(raw.gpa)
+            ? raw.gpa
+            : null,
+        referredSubjectCodes: codes,
+        referredSubjectsCount:
+          typeof raw.referredSubjectsCount === 'number' ? raw.referredSubjectsCount : codes.length,
+        ...(refSemesters ? { referredSemesters: refSemesters } : {}),
+      } as StudentSemesterResult;
+    };
+
+    if (listenerIsAdmin) {
+      const unsub = onSnapshot(
+        collection(db, 'semesterResults'),
+        snapshot => {
+          const list: StudentSemesterResult[] = [];
+          snapshot.forEach(d => list.push(mapSemesterResult(d.id, d.data() as Record<string, any>)));
+          setSemesterResults(list);
+        },
+        err => {
+          const info = buildFirestoreErrorInfo(err, OperationType.LIST, 'semesterResults');
+          console.warn('Semester results listener error:', info);
+        }
+      );
+      return () => unsub();
+    }
+
+    const classIds = studentClassScopeKey.split('|').filter(Boolean);
+    return subscribeChunkedInQuery<StudentSemesterResult>({
+      collectionName: 'semesterResults',
+      field: 'classId',
+      values: classIds,
+      mapItem: mapSemesterResult,
+      onData: setSemesterResults,
+      onError: err => {
+        const info = buildFirestoreErrorInfo(err, OperationType.LIST, 'semesterResults');
+        console.warn('Scoped semester results listener error:', info);
+      },
     });
   }, [isDevPreview, listenerAuthUserId, listenerHasToken, listenerIsAdmin, studentClassScopeKey]);
 
@@ -3483,7 +3560,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
 
       const breakdown = calculateStudentFormFillupFee(effectiveConfig, normalized);
-      const trimmedNote = entry.resultSummaryNote?.trim();
+      const trimmedNote = entry.resultSummaryNote?.trim().slice(0, 200);
 
       const recordObj: FormFillupStudentRecord = {
         id: `ff-rec-${classId}-${entry.studentId}`,
@@ -3538,6 +3615,312 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       classId,
       semester,
       metadata: { updatedCount: updatedRecords.length },
+    });
+  };
+
+  // Official Semester Result Entry actions (Strictly Admin-authorized & backend-validated)
+  const saveSemesterResult = async (
+    input: SemesterResultDraftInput
+  ): Promise<StudentSemesterResult> => {
+    if (!currentUser || !canUserManageSemesterResults(currentUser)) {
+      throw new Error(
+        'Access Denied: Only authorized Administrators can enter or modify official student semester results.'
+      );
+    }
+
+    const targetStudent = students.find(s => s.id === input.studentId);
+    if (!targetStudent) {
+      throw new Error('Selected student record could not be found.');
+    }
+
+    const validation = validateSemesterResultDraft(
+      {
+        ...input,
+        classId: targetStudent.classId,
+      },
+      subjects
+    );
+    if (!validation.valid || !validation.normalized) {
+      throw new Error(validation.error || 'Please review the entered semester result fields.');
+    }
+
+    if (!isDevPreview) {
+      const sessionValid = await verifyActiveSession();
+      if (!sessionValid) {
+        throw new Error(
+          'Your authentication session has expired or is unverified. Please sign in again before saving official results.'
+        );
+      }
+    }
+
+    const normalized = validation.normalized;
+    const existing = semesterResults.find(r => r.id === normalized.id);
+    const nowIso = new Date().toISOString();
+    const actorLabel = currentUser.email || currentUser.name || 'Admin';
+
+    const nextDoc: StudentSemesterResult = {
+      id: normalized.id,
+      studentId: normalized.studentId,
+      classId: normalized.classId,
+      semester: normalized.semester,
+      status: normalized.status,
+      gpa: normalized.gpa,
+      referredSubjectCodes: normalized.referredSubjectCodes,
+      referredSubjectsCount: normalized.referredSubjectsCount,
+      referredSemestersCount: normalized.referredSemestersCount,
+      ...(normalized.referredSemesters.length > 0 ? { referredSemesters: normalized.referredSemesters } : {}),
+      ...(normalized.semesterGpas ? { semesterGpas: normalized.semesterGpas } : {}),
+      ...(normalized.publicationSection ? { publicationSection: normalized.publicationSection } : {}),
+      ...(normalized.academicYear ? { academicYear: normalized.academicYear } : {}),
+      ...(normalized.examSession ? { examSession: normalized.examSession } : {}),
+      ...(normalized.remarks ? { remarks: normalized.remarks } : {}),
+      enteredBy: existing?.enteredBy || actorLabel,
+      enteredById: existing?.enteredById || currentUser.id,
+      enteredAt: existing?.enteredAt || nowIso,
+      updatedBy: actorLabel,
+      updatedById: currentUser.id,
+      updatedAt: nowIso,
+    };
+
+    if (!isDevPreview) {
+      try {
+        const cleanPayload: Record<string, unknown> = { ...nextDoc };
+        Object.keys(cleanPayload).forEach(k => cleanPayload[k] === undefined && delete cleanPayload[k]);
+        await setDoc(doc(db, 'semesterResults', nextDoc.id), cleanPayload);
+      } catch (err) {
+        const info = buildFirestoreErrorInfo(
+          err,
+          existing ? OperationType.UPDATE : OperationType.CREATE,
+          `semesterResults/${nextDoc.id}`
+        );
+        console.error('Firestore saveSemesterResult rejected:', info);
+        throw new Error(
+          'Backend database denied this semester result write. Please verify your administrator authorization and input values.'
+        );
+      }
+    }
+
+    setSemesterResults(prev => [...prev.filter(r => r.id !== nextDoc.id), nextDoc]);
+
+    await recordAuditLog({
+      action: existing ? 'semester_result.updated' : 'semester_result.created',
+      category: 'semester_result',
+      severity: existing ? 'warning' : 'info',
+      summary:
+        nextDoc.status === 'passed'
+          ? `Recorded ${nextDoc.semester} Semester Passed GPA ${nextDoc.gpa?.toFixed(2)} for ${targetStudent.name} (Roll ${targetStudent.rollNumber})`
+          : `Recorded ${nextDoc.semester} Semester Referred (${nextDoc.referredSubjectsCount} subject(s) across ${nextDoc.referredSemestersCount ?? 1} semester(s): ${nextDoc.referredSubjectCodes.join(', ')}) for ${targetStudent.name} (Roll ${targetStudent.rollNumber})`,
+      targetType: 'semester_result',
+      targetId: nextDoc.id,
+      targetLabel: `${targetStudent.rollNumber} · ${nextDoc.semester} Semester`,
+      classId: nextDoc.classId,
+      semester: nextDoc.semester,
+      metadata: {
+        status: nextDoc.status,
+        gpa: nextDoc.gpa,
+        referredSubjectsCount: nextDoc.referredSubjectsCount,
+        referredSemestersCount: nextDoc.referredSemestersCount ?? 0,
+        referredSemesters: nextDoc.referredSemesters?.join(', ') || '',
+        referredCodes: nextDoc.referredSubjectCodes.join(', '),
+      },
+    });
+
+    return nextDoc;
+  };
+
+  const saveSemesterResultsBatch = async (
+    inputs: SemesterResultDraftInput[]
+  ): Promise<StudentSemesterResult[]> => {
+    if (!currentUser || !canUserManageSemesterResults(currentUser)) {
+      throw new Error(
+        'Access Denied: Only authorized Administrators can import or save official student semester results.'
+      );
+    }
+    if (!inputs || inputs.length === 0) return [];
+
+    if (!isDevPreview) {
+      const sessionValid = await verifyActiveSession();
+      if (!sessionValid) {
+        throw new Error(
+          'Your authentication session has expired or is unverified. Please sign in again before saving imported results.'
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = currentUser.email || currentUser.name || 'Admin';
+    const studentById = new Map(students.map(s => [s.id, s]));
+    const existingById = new Map(semesterResults.map(r => [r.id, r]));
+    const docsById = new Map<string, StudentSemesterResult>();
+
+    for (const input of inputs) {
+      const targetStudent = studentById.get(input.studentId);
+      if (!targetStudent) {
+        throw new Error(`Student record ${input.studentId} could not be found in batch.`);
+      }
+      const validation = validateSemesterResultDraft(
+        {
+          ...input,
+          classId: targetStudent.classId,
+        },
+        subjects
+      );
+      if (!validation.valid || !validation.normalized) {
+        throw new Error(
+          `Roll ${targetStudent.rollNumber}: ${validation.error || 'Invalid semester result entry.'}`
+        );
+      }
+
+      const normalized = validation.normalized;
+      const existing = existingById.get(normalized.id);
+      const nextDoc: StudentSemesterResult = {
+        id: normalized.id,
+        studentId: normalized.studentId,
+        classId: normalized.classId,
+        semester: normalized.semester,
+        status: normalized.status,
+        gpa: normalized.gpa,
+        referredSubjectCodes: normalized.referredSubjectCodes,
+        referredSubjectsCount: normalized.referredSubjectsCount,
+        referredSemestersCount: normalized.referredSemestersCount,
+        ...(normalized.referredSemesters.length > 0
+          ? { referredSemesters: normalized.referredSemesters }
+          : {}),
+        ...(normalized.semesterGpas ? { semesterGpas: normalized.semesterGpas } : {}),
+        ...(normalized.publicationSection
+          ? { publicationSection: normalized.publicationSection }
+          : {}),
+        ...(normalized.academicYear ? { academicYear: normalized.academicYear } : {}),
+        ...(normalized.examSession ? { examSession: normalized.examSession } : {}),
+        ...(normalized.remarks ? { remarks: normalized.remarks } : {}),
+        enteredBy: existing?.enteredBy || actorLabel,
+        enteredById: existing?.enteredById || currentUser.id,
+        enteredAt: existing?.enteredAt || nowIso,
+        updatedBy: actorLabel,
+        updatedById: currentUser.id,
+        updatedAt: nowIso,
+      };
+      docsById.set(nextDoc.id, nextDoc);
+    }
+
+    const savedDocs = Array.from(docsById.values());
+    if (savedDocs.length === 0) return [];
+
+    if (!isDevPreview) {
+      try {
+        for (let i = 0; i < savedDocs.length; i += 400) {
+          const chunk = savedDocs.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach(docItem => {
+            const cleanPayload: Record<string, unknown> = { ...docItem };
+            Object.keys(cleanPayload).forEach(
+              k => cleanPayload[k] === undefined && delete cleanPayload[k]
+            );
+            batch.set(doc(db, 'semesterResults', docItem.id), cleanPayload);
+          });
+          await batch.commit();
+        }
+      } catch (err) {
+        const info = buildFirestoreErrorInfo(
+          err,
+          OperationType.WRITE,
+          'semesterResults/batch'
+        );
+        console.error('Firestore saveSemesterResultsBatch rejected:', info);
+        throw new Error(
+          'Backend database denied batch semester result import. Verify administrator credentials and BTEB notice data.'
+        );
+      }
+    }
+
+    setSemesterResults(prev => {
+      const next = new Map(prev.map(r => [r.id, r]));
+      savedDocs.forEach(docItem => next.set(docItem.id, docItem));
+      return Array.from(next.values());
+    });
+
+    const passedCount = savedDocs.filter(d => d.status === 'passed').length;
+    const referredCount = savedDocs.length - passedCount;
+    const uniqueStudentCount = new Set(savedDocs.map(d => d.studentId)).size;
+    const distinctSemesters = Array.from(new Set(savedDocs.map(d => d.semester))).sort(
+      compareSemesterLabels
+    );
+    const semesterRangeLabel =
+      distinctSemesters.length > 1
+        ? `${distinctSemesters[0]}–${distinctSemesters[distinctSemesters.length - 1]}`
+        : distinctSemesters[0] || '';
+    const sampleDoc = savedDocs[0];
+
+    await recordAuditLog({
+      action: 'semester_result.batch_imported',
+      category: 'semester_result',
+      severity: 'info',
+      summary: `Imported BTEB ${semesterRangeLabel} Semester official notice (${savedDocs.length} record(s) across ${uniqueStudentCount} student(s): ${passedCount} Passed, ${referredCount} Referred)`,
+      targetType: 'semester_result_batch',
+      targetId: sampleDoc.classId,
+      targetLabel: `${semesterRangeLabel} Semester Board Notice`,
+      classId: sampleDoc.classId,
+      semester: distinctSemesters[distinctSemesters.length - 1] || sampleDoc.semester,
+      metadata: {
+        totalRecords: savedDocs.length,
+        uniqueStudents: uniqueStudentCount,
+        semesters: distinctSemesters.join(', '),
+        passedCount,
+        referredCount,
+      },
+    });
+
+    return savedDocs;
+  };
+
+  const deleteSemesterResult = async (resultId: string): Promise<void> => {
+    if (!currentUser || !canUserManageSemesterResults(currentUser)) {
+      throw new Error(
+        'Access Denied: Only authorized Administrators can delete official student semester results.'
+      );
+    }
+
+    const existing = semesterResults.find(r => r.id === resultId);
+    if (!existing) return;
+
+    if (!isDevPreview) {
+      const sessionValid = await verifyActiveSession();
+      if (!sessionValid) {
+        throw new Error(
+          'Your authentication session has expired. Please sign in again before removing a result record.'
+        );
+      }
+      try {
+        await deleteDoc(doc(db, 'semesterResults', resultId));
+      } catch (err) {
+        const info = buildFirestoreErrorInfo(
+          err,
+          OperationType.DELETE,
+          `semesterResults/${resultId}`
+        );
+        console.error('Firestore deleteSemesterResult rejected:', info);
+        throw new Error(
+          'Backend database denied deletion of this official semester result.'
+        );
+      }
+    }
+
+    setSemesterResults(prev => prev.filter(r => r.id !== resultId));
+
+    const targetStudent = students.find(s => s.id === existing.studentId);
+    await recordAuditLog({
+      action: 'semester_result.deleted',
+      category: 'semester_result',
+      severity: 'critical',
+      summary: `Deleted ${existing.semester} Semester result record for ${targetStudent ? `${targetStudent.name} (Roll ${targetStudent.rollNumber})` : existing.studentId}`,
+      targetType: 'semester_result',
+      targetId: resultId,
+      targetLabel: targetStudent
+        ? `${targetStudent.rollNumber} · ${existing.semester} Semester`
+        : resultId,
+      classId: existing.classId,
+      semester: existing.semester,
+      metadata: { previousStatus: existing.status, previousGpa: existing.gpa },
     });
   };
 
@@ -4439,6 +4822,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         formFillupResponsibilities,
         formFillupFeeConfigs,
         formFillupRecords,
+        semesterResults,
         continuousAssessmentConfigs,
         continuousAssessmentMarks,
         midExamConfigs,
@@ -4485,6 +4869,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         unassignFormFillupCoordinator,
         saveFormFillupFeeConfig,
         saveFormFillupRecords,
+        saveSemesterResult,
+        saveSemesterResultsBatch,
+        deleteSemesterResult,
         saveContinuousAssessmentConfig,
         saveContinuousAssessmentMarks,
         saveMidExamConfig,

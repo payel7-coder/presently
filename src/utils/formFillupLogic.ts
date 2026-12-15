@@ -1,3 +1,4 @@
+import { BTEB_CURRICULUM_2022_SUBJECTS } from '../data/btebCurriculum';
 import {
   ClassGroup,
   FormFillupFeeConfig,
@@ -6,9 +7,19 @@ import {
   FormFillupResultStatus,
   FormFillupStudentRecord,
   Student,
+  StudentSemesterResult,
+  Subject,
   User,
 } from '../types/attendance';
+import { getBtebContinuousMarkDistribution } from './continuousAssessmentLogic';
 import { formatQuotedCsvRow, sanitizeCsvCommentHeader } from './csvSafety';
+import {
+  extractBaseSubjectCode,
+  extractReferredComponent,
+  parseReferredSubjectCodesInput,
+  SEMESTER_ORDER_MAP,
+  summarizeStudentSemesterResults,
+} from './semesterResultLogic';
 
 export interface FeeBreakdown {
   examFeeAmount: number;
@@ -30,6 +41,23 @@ export interface StudentResultInput {
   practicalSubjectsCount: number;
   applyDelayFee: boolean;
 }
+
+export interface DerivedFormFillupResult {
+  resultStatus: FormFillupResultStatus;
+  referredSubjectsCount: number;
+  referredSemestersCount: number;
+  practicalSubjectsCount: number;
+  resultSummaryNote: string;
+  sourceStatus: 'passed' | 'referred' | 'no_result';
+  sourceSemester: string | null;
+  latestGpa: number | null;
+  referredSemesterLabels: string[];
+  activeReferredSubjectCodes: string[];
+  isNonPromotedIrregular: boolean;
+  isSameSemesterRetake: boolean;
+}
+
+export const BTEB_NON_PROMOTED_REFERRED_THRESHOLD = 4;
 
 export const DEFAULT_BTEB_FORM_FILLUP_RATES: Omit<
   FormFillupFeeConfig,
@@ -129,6 +157,222 @@ export function normalizeResultInput(input: StudentResultInput): StudentResultIn
     practicalSubjectsCount,
     applyDelayFee,
   };
+}
+
+function buildSubjectByCodeMap(subjects?: readonly Subject[]): Map<string, Subject> {
+  const map = new Map<string, Subject>();
+  for (const sub of BTEB_CURRICULUM_2022_SUBJECTS) {
+    map.set(sub.code.trim().toUpperCase(), sub);
+  }
+  if (subjects && subjects.length > 0) {
+    for (const sub of subjects) {
+      map.set(sub.code.trim().toUpperCase(), sub);
+    }
+  }
+  return map;
+}
+
+/**
+ * Counts how many subjects in a target BTEB semester have a practical assessment component.
+ */
+export function countSemesterPracticalSubjects(
+  semester: string,
+  subjects: readonly Subject[] = BTEB_CURRICULUM_2022_SUBJECTS
+): number {
+  const activeCatalog = subjects.length > 0 ? subjects : BTEB_CURRICULUM_2022_SUBJECTS;
+  let semSubjects = activeCatalog.filter(s => s.semester === semester);
+  if (semSubjects.length === 0) {
+    semSubjects = BTEB_CURRICULUM_2022_SUBJECTS.filter(s => s.semester === semester);
+  }
+  return semSubjects.filter(sub => {
+    const dist = getBtebContinuousMarkDistribution(sub);
+    return dist.practicalContinuousMax > 0 || dist.practicalFinalMax > 0;
+  }).length;
+}
+
+/**
+ * Counts how many active referred subject codes require a practical exam.
+ * Explicit `(P)` and `(T,P)` tags count as 1 practical; `(T)` counts as 0;
+ * untagged base codes fall back to curriculum mark distribution.
+ */
+export function countReferredPracticalSubjects(
+  codes: readonly string[],
+  subjects: readonly Subject[] = BTEB_CURRICULUM_2022_SUBJECTS
+): number {
+  const normalizedCodes = parseReferredSubjectCodesInput(codes);
+  const subjectByCode = buildSubjectByCodeMap(subjects);
+
+  let practicalCount = 0;
+  for (const code of normalizedCodes) {
+    const comp = extractReferredComponent(code);
+    if (comp === 'P' || comp === 'T,P') {
+      practicalCount += 1;
+      continue;
+    }
+    if (comp === 'T') {
+      continue;
+    }
+    const baseCode = extractBaseSubjectCode(code);
+    const match = subjectByCode.get(baseCode);
+    if (match) {
+      const dist = getBtebContinuousMarkDistribution(match);
+      if (dist.practicalContinuousMax > 0 || dist.practicalFinalMax > 0) {
+        practicalCount += 1;
+      }
+    }
+  }
+  return clampWholeCount(practicalCount, 20);
+}
+
+function formatBoundedSummaryNote(text: string, maxLength = 200): string {
+  const clean = text.trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength - 3).trimEnd()}...`;
+}
+
+/**
+ * Derives Form Fill-up examination status, referred counts, practical counts,
+ * and summary note for `targetSemester` using the student's official published
+ * `StudentSemesterResult` pathway ledger.
+ */
+export function deriveFormFillupInputFromSemesterResults(params: {
+  studentId: string;
+  targetSemester: string;
+  semesterResults: readonly StudentSemesterResult[];
+  subjects?: readonly Subject[];
+  defaultPracticalCount?: number;
+}): DerivedFormFillupResult {
+  const {
+    studentId,
+    targetSemester,
+    semesterResults,
+    subjects = BTEB_CURRICULUM_2022_SUBJECTS,
+    defaultPracticalCount,
+  } = params;
+
+  const targetRank = SEMESTER_ORDER_MAP[targetSemester] ?? 99;
+  const eligibleResults = semesterResults.filter(
+    r => r.studentId === studentId && (SEMESTER_ORDER_MAP[r.semester] ?? 99) <= targetRank
+  );
+
+  const summary = summarizeStudentSemesterResults(studentId, eligibleResults, subjects);
+  const regularSemesterPracticals =
+    typeof defaultPracticalCount === 'number'
+      ? clampWholeCount(defaultPracticalCount, 20)
+      : countSemesterPracticalSubjects(targetSemester, subjects);
+
+  if (!summary.latestResult) {
+    return {
+      resultStatus: 'regular',
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      practicalSubjectsCount: regularSemesterPracticals,
+      resultSummaryNote: '',
+      sourceStatus: 'no_result',
+      sourceSemester: null,
+      latestGpa: null,
+      referredSemesterLabels: [],
+      activeReferredSubjectCodes: [],
+      isNonPromotedIrregular: false,
+      isSameSemesterRetake: false,
+    };
+  }
+
+  const latest = summary.latestResult;
+
+  if (latest.status === 'passed') {
+    const gpaFormatted =
+      typeof latest.gpa === 'number' && Number.isFinite(latest.gpa)
+        ? latest.gpa.toFixed(2)
+        : '--';
+    const note = summary.hasClearedPreviousReferred
+      ? `${latest.semester} GPA ${gpaFormatted} (Cleared Backlog)`
+      : `${latest.semester} GPA ${gpaFormatted}`;
+
+    return {
+      resultStatus: 'regular',
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      practicalSubjectsCount: regularSemesterPracticals,
+      resultSummaryNote: formatBoundedSummaryNote(note),
+      sourceStatus: 'passed',
+      sourceSemester: latest.semester,
+      latestGpa: typeof latest.gpa === 'number' && Number.isFinite(latest.gpa) ? latest.gpa : null,
+      referredSemesterLabels: [],
+      activeReferredSubjectCodes: [],
+      isNonPromotedIrregular: false,
+      isSameSemesterRetake: false,
+    };
+  }
+
+  const referredSubjectsCount = clampWholeCount(summary.totalReferredSubjectsCount, 30);
+  const referredSemestersCount = clampWholeCount(summary.referredSemestersCount, 12);
+  const referredPracticalCount = countReferredPracticalSubjects(
+    summary.activeReferredSubjectCodes,
+    subjects
+  );
+
+  const isSameSemesterRetake = latest.semester === targetSemester;
+  const isExplicitlyNotPromoted = latest.publicationSection === 'not_promoted';
+  const isOfficiallyPromoted = latest.publicationSection === 'promoted_referred';
+  const isNonPromotedIrregular =
+    !isSameSemesterRetake &&
+    (isExplicitlyNotPromoted ||
+      (!isOfficiallyPromoted && referredSubjectsCount >= BTEB_NON_PROMOTED_REFERRED_THRESHOLD));
+
+  const resultStatus: FormFillupResultStatus =
+    isSameSemesterRetake || isNonPromotedIrregular
+      ? 'referred_only'
+      : 'regular_with_referred';
+
+  const practicalSubjectsCount =
+    resultStatus === 'referred_only'
+      ? referredPracticalCount
+      : clampWholeCount(regularSemesterPracticals + referredPracticalCount, 20);
+
+  const codesJoined =
+    summary.activeReferredSubjectCodes.length > 0
+      ? summary.activeReferredSubjectCodes.join(', ')
+      : `${referredSubjectsCount} Subj`;
+  const hasLatestGpa = typeof latest.gpa === 'number' && Number.isFinite(latest.gpa);
+  const rawNote = hasLatestGpa
+    ? `${latest.semester} GPA ${latest.gpa!.toFixed(2)} · Ref: ${codesJoined}`
+    : `Ref (${latest.semester}): ${codesJoined}`;
+
+  return {
+    resultStatus,
+    referredSubjectsCount,
+    referredSemestersCount,
+    practicalSubjectsCount,
+    resultSummaryNote: formatBoundedSummaryNote(rawNote),
+    sourceStatus: 'referred',
+    sourceSemester: latest.semester,
+    latestGpa: hasLatestGpa ? latest.gpa : null,
+    referredSemesterLabels: summary.referredSemesterLabels,
+    activeReferredSubjectCodes: summary.activeReferredSubjectCodes,
+    isNonPromotedIrregular,
+    isSameSemesterRetake,
+  };
+}
+
+/**
+ * Checks whether a student's current/saved Form Fill-up input differs from the
+ * official published Semester Result status or referred counts.
+ */
+export function doesFormFillupRecordDifferFromOfficialResult(
+  record: Pick<
+    StudentResultInput,
+    'resultStatus' | 'referredSubjectsCount' | 'referredSemestersCount'
+  > &
+    Partial<StudentResultInput>,
+  derived: DerivedFormFillupResult
+): boolean {
+  if (derived.sourceStatus === 'no_result') return false;
+  return (
+    record.resultStatus !== derived.resultStatus ||
+    clampWholeCount(record.referredSubjectsCount, 30) !== derived.referredSubjectsCount ||
+    clampWholeCount(record.referredSemestersCount, 12) !== derived.referredSemestersCount
+  );
 }
 
 /**
@@ -244,8 +488,17 @@ export function calculateFormFillupBatchTotals(params: {
   records: FormFillupStudentRecord[];
   feeConfig: FormFillupFeeConfig;
   defaultPracticalCount?: number;
+  semesterResults?: readonly StudentSemesterResult[];
+  subjects?: readonly Subject[];
 }): FormFillupBatchSummary {
-  const { students, records, feeConfig, defaultPracticalCount = 0 } = params;
+  const {
+    students,
+    records,
+    feeConfig,
+    defaultPracticalCount,
+    semesterResults,
+    subjects,
+  } = params;
   const activeStudents = students.filter(
     s => s.classId === feeConfig.classId && s.status === 'active'
   );
@@ -265,21 +518,39 @@ export function calculateFormFillupBatchTotals(params: {
 
   activeStudents.forEach(stu => {
     const rec = recordByStudent.get(stu.id);
-    const input: StudentResultInput = rec
-      ? {
-          resultStatus: rec.resultStatus,
-          referredSubjectsCount: rec.referredSubjectsCount,
-          referredSemestersCount: rec.referredSemestersCount,
-          practicalSubjectsCount: rec.practicalSubjectsCount,
-          applyDelayFee: rec.applyDelayFee,
-        }
-      : {
-          resultStatus: 'regular',
-          referredSubjectsCount: 0,
-          referredSemestersCount: 0,
-          practicalSubjectsCount: defaultPracticalCount,
-          applyDelayFee: false,
-        };
+    let input: StudentResultInput;
+    if (rec) {
+      input = {
+        resultStatus: rec.resultStatus,
+        referredSubjectsCount: rec.referredSubjectsCount,
+        referredSemestersCount: rec.referredSemestersCount,
+        practicalSubjectsCount: rec.practicalSubjectsCount,
+        applyDelayFee: rec.applyDelayFee,
+      };
+    } else if (semesterResults && semesterResults.length > 0) {
+      const derived = deriveFormFillupInputFromSemesterResults({
+        studentId: stu.id,
+        targetSemester: feeConfig.semester,
+        semesterResults,
+        subjects,
+        defaultPracticalCount,
+      });
+      input = {
+        resultStatus: derived.resultStatus,
+        referredSubjectsCount: derived.referredSubjectsCount,
+        referredSemestersCount: derived.referredSemestersCount,
+        practicalSubjectsCount: derived.practicalSubjectsCount,
+        applyDelayFee: false,
+      };
+    } else {
+      input = {
+        resultStatus: 'regular',
+        referredSubjectsCount: 0,
+        referredSemestersCount: 0,
+        practicalSubjectsCount: defaultPracticalCount ?? 0,
+        applyDelayFee: false,
+      };
+    }
 
     const breakdown = calculateStudentFormFillupFee(feeConfig, input);
     const amount = breakdown.totalAmountTk;
@@ -331,14 +602,18 @@ export function exportFormFillupToCSV(params: {
   feeConfig: FormFillupFeeConfig;
   defaultPracticalCount?: number;
   coordinator?: User;
+  semesterResults?: readonly StudentSemesterResult[];
+  subjects?: readonly Subject[];
 }): string {
   const {
     classGroup,
     students,
     records,
     feeConfig,
-    defaultPracticalCount = 0,
+    defaultPracticalCount,
     coordinator,
+    semesterResults,
+    subjects,
   } = params;
 
   const activeStudents = [...students]
@@ -367,24 +642,44 @@ export function exportFormFillupToCSV(params: {
 
   activeStudents.forEach(stu => {
     const rec = recordMap.get(stu.id);
-    const input: StudentResultInput = rec
-      ? {
-          resultStatus: rec.resultStatus,
-          referredSubjectsCount: rec.referredSubjectsCount,
-          referredSemestersCount: rec.referredSemestersCount,
-          practicalSubjectsCount: rec.practicalSubjectsCount,
-          applyDelayFee: rec.applyDelayFee,
-        }
-      : {
-          resultStatus: 'regular',
-          referredSubjectsCount: 0,
-          referredSemestersCount: 0,
-          practicalSubjectsCount: defaultPracticalCount,
-          applyDelayFee: false,
-        };
+    let input: StudentResultInput;
+    let derivedNote = '';
+    if (rec) {
+      input = {
+        resultStatus: rec.resultStatus,
+        referredSubjectsCount: rec.referredSubjectsCount,
+        referredSemestersCount: rec.referredSemestersCount,
+        practicalSubjectsCount: rec.practicalSubjectsCount,
+        applyDelayFee: rec.applyDelayFee,
+      };
+    } else if (semesterResults && semesterResults.length > 0) {
+      const derived = deriveFormFillupInputFromSemesterResults({
+        studentId: stu.id,
+        targetSemester: feeConfig.semester,
+        semesterResults,
+        subjects,
+        defaultPracticalCount,
+      });
+      input = {
+        resultStatus: derived.resultStatus,
+        referredSubjectsCount: derived.referredSubjectsCount,
+        referredSemestersCount: derived.referredSemestersCount,
+        practicalSubjectsCount: derived.practicalSubjectsCount,
+        applyDelayFee: false,
+      };
+      derivedNote = derived.resultSummaryNote;
+    } else {
+      input = {
+        resultStatus: 'regular',
+        referredSubjectsCount: 0,
+        referredSemestersCount: 0,
+        practicalSubjectsCount: defaultPracticalCount ?? 0,
+        applyDelayFee: false,
+      };
+    }
     const breakdown = calculateStudentFormFillupFee(feeConfig, input);
     const paymentStatus = rec?.paymentStatus || 'pending';
-    const note = rec?.resultSummaryNote || '';
+    const note = rec?.resultSummaryNote || derivedNote;
 
     rows.push(
       formatQuotedCsvRow([

@@ -390,6 +390,34 @@ export interface StudentClassTestMark {
   updatedBy?: string;
 }
 
+export type SemesterResultStatus = 'passed' | 'referred';
+
+export type BtebPublicationSection = 'passed' | 'promoted_referred' | 'not_promoted';
+
+export interface StudentSemesterResult {
+  id: string;
+  studentId: string;
+  classId: string;
+  semester: string;
+  status: SemesterResultStatus;
+  gpa: number | null;
+  referredSubjectCodes: string[];
+  referredSubjectsCount: number;
+  referredSemestersCount?: number;
+  referredSemesters?: string[];
+  semesterGpas?: Record<string, number | 'ref'>;
+  publicationSection?: BtebPublicationSection;
+  academicYear?: string;
+  examSession?: string;
+  remarks?: string;
+  enteredBy: string;
+  enteredById: string;
+  enteredAt: string;
+  updatedBy: string;
+  updatedById: string;
+  updatedAt: string;
+}
+
 export type AuditLogCategory =
   | 'attendance'
   | 'coursework'
@@ -397,6 +425,7 @@ export type AuditLogCategory =
   | 'mid_exam'
   | 'continuous_assessment'
   | 'form_fillup'
+  | 'semester_result'
   | 'student_roster'
   | 'faculty_allocation'
   | 'governance'

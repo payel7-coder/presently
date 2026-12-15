@@ -4,7 +4,11 @@ import {
   calculateFormFillupBatchTotals,
   calculateStudentFormFillupFee,
   canEditFormFillupFeeConfig,
+  countReferredPracticalSubjects,
+  countSemesterPracticalSubjects,
   createDefaultFeeConfig,
+  deriveFormFillupInputFromSemesterResults,
+  doesFormFillupRecordDifferFromOfficialResult,
   exportFormFillupToCSV,
   filterVisibleFormFillupClasses,
   normalizeResultInput,
@@ -16,6 +20,7 @@ import {
   FormFillupResponsibility,
   FormFillupStudentRecord,
   Student,
+  StudentSemesterResult,
   User,
 } from '../types/attendance';
 
@@ -227,4 +232,307 @@ test('canEditFormFillupFeeConfig permits only admin users to change examination 
   assert.equal(canEditFormFillupFeeConfig(teacher), false);
   assert.equal(canEditFormFillupFeeConfig(admin), true);
 });
+
+const makeSemResult = (
+  overrides: Partial<StudentSemesterResult> & Pick<StudentSemesterResult, 'studentId' | 'semester' | 'status'>
+): StudentSemesterResult => ({
+  id: `semres-${overrides.studentId}-${overrides.semester}`,
+  classId: 'cls-4',
+  gpa: overrides.status === 'passed' ? 3.5 : null,
+  referredSubjectCodes: [],
+  referredSubjectsCount: 0,
+  referredSemestersCount: 0,
+  enteredBy: 'admin@bteb.edu.bd',
+  enteredById: 'adm-1',
+  enteredAt: '2026-10-01T00:00:00Z',
+  updatedBy: 'admin@bteb.edu.bd',
+  updatedById: 'adm-1',
+  updatedAt: '2026-10-01T00:00:00Z',
+  ...overrides,
+});
+
+test('countSemesterPracticalSubjects and countReferredPracticalSubjects inspect BTEB curriculum components accurately', () => {
+  // 1st semester has 7 subjects, 5 with practical (25711 & 25712 are theory-only)
+  assert.equal(countSemesterPracticalSubjects('1st'), 5);
+  // 4th semester has 7 subjects, 6 with practical (25831 is theory-only)
+  assert.equal(countSemesterPracticalSubjects('4th'), 6);
+
+  assert.equal(countReferredPracticalSubjects(['25911(T)', '25711(P)', '28541(T,P)', '25831']), 2);
+});
+
+test('deriveFormFillupInputFromSemesterResults derives regular fee inputs for passed prior semester and detects backlog clearance', () => {
+  const results: StudentSemesterResult[] = [
+    makeSemResult({
+      studentId: 'stu-1',
+      semester: '1st',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: ['25911(T)'],
+      referredSubjectsCount: 1,
+      referredSemestersCount: 1,
+    }),
+    makeSemResult({
+      studentId: 'stu-1',
+      semester: '2nd',
+      status: 'passed',
+      gpa: 3.68,
+    }),
+  ];
+
+  const derived = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-1',
+    targetSemester: '3rd',
+    semesterResults: results,
+  });
+
+  assert.equal(derived.sourceStatus, 'passed');
+  assert.equal(derived.sourceSemester, '2nd');
+  assert.equal(derived.resultStatus, 'regular');
+  assert.equal(derived.referredSubjectsCount, 0);
+  assert.equal(derived.referredSemestersCount, 0);
+  assert.equal(derived.practicalSubjectsCount, 5); // 3rd Sem has 5 practical subjects
+  assert.match(derived.resultSummaryNote, /2nd GPA 3\.68/);
+  assert.match(derived.resultSummaryNote, /Cleared Backlog/);
+});
+
+test('deriveFormFillupInputFromSemesterResults carries cumulative multi-semester referred counts into next semester Form Fill-up fee', () => {
+  const results: StudentSemesterResult[] = [
+    makeSemResult({
+      studentId: 'stu-2',
+      semester: '2nd',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: ['25911(T)', '25921(T)'],
+      referredSubjectsCount: 2,
+      referredSemestersCount: 2,
+    }),
+    makeSemResult({
+      studentId: 'stu-2',
+      semester: '3rd',
+      status: 'referred',
+      gpa: null,
+      // Latest 3rd Sem published board sheet lists cumulative referred codes across 1st + 2nd + 3rd
+      referredSubjectCodes: ['25911(T)', '25921(T)', '28531(T,P)'],
+      referredSubjectsCount: 3,
+      referredSemestersCount: 3,
+    }),
+  ];
+
+  const derived = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-2',
+    targetSemester: '4th',
+    semesterResults: results,
+  });
+
+  assert.equal(derived.sourceStatus, 'referred');
+  assert.equal(derived.sourceSemester, '3rd');
+  assert.equal(derived.resultStatus, 'regular_with_referred');
+  assert.equal(derived.referredSubjectsCount, 3);
+  assert.equal(derived.referredSemestersCount, 3);
+  assert.equal(derived.isNonPromotedIrregular, false);
+  // 4th Sem has 6 practical subjects + 1 referred practical (28531(T,P)) = 7
+  assert.equal(derived.practicalSubjectsCount, 7);
+  assert.equal(derived.resultSummaryNote, 'Ref (3rd): 25911(T), 25921(T), 28531(T,P)');
+
+  const fee = calculateStudentFormFillupFee(sampleConfig, {
+    ...derived,
+    applyDelayFee: false,
+  });
+  // 400 + (3*150=450) + 150 + (3*150=450) + 250 + (3*100=300) + (7*100=700) + 100 = 2800
+  assert.equal(fee.totalAmountTk, 2800);
+});
+
+test('deriveFormFillupInputFromSemesterResults switches to referred_only for 4+ referred non-promoted or same-semester retake', () => {
+  const nonPromotedResults: StudentSemesterResult[] = [
+    makeSemResult({
+      studentId: 'stu-3',
+      semester: '3rd',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: ['25911(T)', '25921(T)', '28531(T)', '28533(P)'],
+      referredSubjectsCount: 4,
+      referredSemestersCount: 3,
+    }),
+  ];
+
+  const irregularDerived = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-3',
+    targetSemester: '4th',
+    semesterResults: nonPromotedResults,
+  });
+  assert.equal(irregularDerived.resultStatus, 'referred_only');
+  assert.equal(irregularDerived.isNonPromotedIrregular, true);
+  assert.equal(irregularDerived.referredSubjectsCount, 4);
+  assert.equal(irregularDerived.referredSemestersCount, 3);
+  assert.equal(irregularDerived.practicalSubjectsCount, 1); // only 28533(P)
+
+  const sameSemRetakeResults: StudentSemesterResult[] = [
+    makeSemResult({
+      studentId: 'stu-4',
+      semester: '1st',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: ['25911(T)', '25711(P)'],
+      referredSubjectsCount: 2,
+      referredSemestersCount: 1,
+    }),
+  ];
+
+  const retakeDerived = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-4',
+    targetSemester: '1st',
+    semesterResults: sameSemRetakeResults,
+  });
+  assert.equal(retakeDerived.resultStatus, 'referred_only');
+  assert.equal(retakeDerived.isSameSemesterRetake, true);
+  assert.equal(retakeDerived.referredSubjectsCount, 2);
+  assert.equal(retakeDerived.referredSemestersCount, 1);
+  assert.equal(retakeDerived.practicalSubjectsCount, 1); // 25711(P)
+});
+
+test('doesFormFillupRecordDifferFromOfficialResult ignores practical override on matching standing and flags true result mismatch', () => {
+  const derived = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-2',
+    targetSemester: '2nd',
+    semesterResults: [
+      makeSemResult({
+        studentId: 'stu-2',
+        semester: '1st',
+        status: 'referred',
+        gpa: null,
+        referredSubjectCodes: ['25911(T)', '25711(P)'],
+        referredSubjectsCount: 2,
+        referredSemestersCount: 1,
+      }),
+    ],
+  });
+
+  // Matching standing & counts (even with customized practicalSubjectsCount) -> no mismatch
+  assert.equal(
+    doesFormFillupRecordDifferFromOfficialResult(
+      {
+        resultStatus: 'regular_with_referred',
+        referredSubjectsCount: 2,
+        referredSemestersCount: 1,
+        practicalSubjectsCount: 4,
+        applyDelayFee: false,
+      },
+      derived
+    ),
+    false
+  );
+
+  // Stale regular draft when official result shows referred -> mismatch detected
+  assert.equal(
+    doesFormFillupRecordDifferFromOfficialResult(
+      {
+        resultStatus: 'regular',
+        referredSubjectsCount: 0,
+        referredSemestersCount: 0,
+        practicalSubjectsCount: 6,
+        applyDelayFee: false,
+      },
+      derived
+    ),
+    true
+  );
+});
+
+test('calculateFormFillupBatchTotals auto-derives totals from semesterResults when saved formFillupRecords do not yet exist', () => {
+  const students: Student[] = [
+    { id: 's1', rollNumber: '101', name: 'Passed Student', email: 'p@s.com', gender: 'Male', classId: 'cls-4', status: 'active' },
+    { id: 's2', rollNumber: '102', name: 'Referred Student', email: 'r@s.com', gender: 'Female', classId: 'cls-4', status: 'active' },
+  ];
+  const semesterResults: StudentSemesterResult[] = [
+    makeSemResult({ studentId: 's1', semester: '3rd', status: 'passed', gpa: 3.80 }),
+    makeSemResult({
+      studentId: 's2',
+      semester: '3rd',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: ['28531(T)', '28532(P)'],
+      referredSubjectsCount: 2,
+      referredSemestersCount: 1,
+    }),
+  ];
+
+  const summary = calculateFormFillupBatchTotals({
+    students,
+    records: [],
+    feeConfig: sampleConfig,
+    semesterResults,
+  });
+
+  // s1: 400 + 150 + 250 + 6*100 + 100 = 1500
+  // s2: 400 + 2*150 + 150 + 150 + 250 + 100 + 7*100 + 100 = 2150
+  assert.equal(summary.regularCount, 1);
+  assert.equal(summary.referredCount, 1);
+  assert.equal(summary.totalCollectibleTk, 3650);
+});
+
+test('deriveFormFillupInputFromSemesterResults honors Section 2 promoted_referred even with 4+ cumulative backlog and partial-pass GPA', () => {
+  // Real BTEB PDF 5th Sem Roll 766759 (4 cumulative ref_sub) & Roll 666843 (8 cumulative ref_sub) were promoted in Section 2
+  const promotedMultiBacklog: StudentSemesterResult[] = [
+    makeSemResult({
+      studentId: 'stu-666843',
+      semester: '5th',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: [
+        '25841(T)',
+        '25931(T)',
+        '26731(T)',
+        '26742(T)',
+        '26752(T)',
+        '26753(T)',
+        '26853(T)',
+        '27044(T)',
+      ],
+      referredSubjectsCount: 8,
+      referredSemestersCount: 3,
+      referredSemesters: ['3rd', '4th', '5th'],
+      publicationSection: 'promoted_referred',
+    }),
+  ];
+
+  const derivedPromoted = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-666843',
+    targetSemester: '6th',
+    semesterResults: promotedMultiBacklog,
+  });
+  assert.equal(derivedPromoted.resultStatus, 'regular_with_referred');
+  assert.equal(derivedPromoted.isNonPromotedIrregular, false);
+  assert.equal(derivedPromoted.referredSubjectsCount, 8);
+  assert.equal(derivedPromoted.referredSemestersCount, 3);
+  assert.deepEqual(derivedPromoted.referredSemesterLabels, ['3rd', '4th', '5th']);
+
+  // Real BTEB PDF 5th Sem Roll 766756 (gpa5: 2.28 with gpa4: ref, gpa3: ref)
+  const partialPassResults: StudentSemesterResult[] = [
+    makeSemResult({
+      studentId: 'stu-766756',
+      semester: '5th',
+      status: 'referred',
+      gpa: 2.28,
+      referredSubjectCodes: ['26431(T)', '26442(T)', '26445(T)'],
+      referredSubjectsCount: 3,
+      referredSemestersCount: 2,
+      referredSemesters: ['3rd', '4th'],
+      semesterGpas: { '1st': 2.97, '2nd': 2.75, '3rd': 'ref', '4th': 'ref', '5th': 2.28 },
+      publicationSection: 'promoted_referred',
+    }),
+  ];
+
+  const derivedPartial = deriveFormFillupInputFromSemesterResults({
+    studentId: 'stu-766756',
+    targetSemester: '6th',
+    semesterResults: partialPassResults,
+  });
+  assert.equal(derivedPartial.resultStatus, 'regular_with_referred');
+  assert.equal(derivedPartial.latestGpa, 2.28);
+  assert.equal(derivedPartial.referredSubjectsCount, 3);
+  assert.equal(derivedPartial.referredSemestersCount, 2);
+  assert.equal(derivedPartial.resultSummaryNote, '5th GPA 2.28 · Ref: 26431(T), 26442(T), 26445(T)');
+});
+
+
 

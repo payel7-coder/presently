@@ -10,7 +10,7 @@ test('getNavItemsForRole returns full teacher navigation items in order', () => 
   const items = getNavItemsForRole('teacher');
   assert.deepEqual(
     items.map(i => i.id),
-    ['my-subjects', 'take-attendance', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'performance', 'reports', 'roster', 'audit-log']
+    ['my-subjects', 'take-attendance', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'semester-results', 'performance', 'reports', 'roster', 'audit-log']
   );
   for (const item of items) {
     assert.ok(item.label.length > 0);
@@ -23,7 +23,7 @@ test('getNavItemsForRole returns full admin navigation items in order', () => {
   const items = getNavItemsForRole('admin');
   assert.deepEqual(
     items.map(i => i.id),
-    ['admin-assignments', 'admin-classes', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'performance', 'reports', 'audit-log']
+    ['admin-assignments', 'admin-classes', 'assignments', 'class-tests', 'mid-exam', 'continuous-assessment', 'form-fillup', 'semester-results', 'performance', 'reports', 'audit-log']
   );
   for (const item of items) {
     assert.ok(item.label.length > 0);
@@ -37,6 +37,7 @@ test('getActiveNavLabel resolves short labels for nav tabs and secondary profile
   assert.equal(getActiveNavLabel('admin', 'class-tests'), 'CTs');
   assert.equal(getActiveNavLabel('admin', 'mid-exam'), 'Mid Exam');
   assert.equal(getActiveNavLabel('admin', 'continuous-assessment'), 'Marks');
+  assert.equal(getActiveNavLabel('admin', 'semester-results'), 'Results');
   assert.equal(getActiveNavLabel('admin', 'performance'), 'Perf.');
   assert.equal(getActiveNavLabel('admin', 'reports'), 'Reports');
   assert.equal(getActiveNavLabel('admin', 'audit-log'), 'Audit');
@@ -44,6 +45,7 @@ test('getActiveNavLabel resolves short labels for nav tabs and secondary profile
   assert.equal(getActiveNavLabel('teacher', 'class-tests'), 'CTs');
   assert.equal(getActiveNavLabel('teacher', 'mid-exam'), 'Mid Exam');
   assert.equal(getActiveNavLabel('teacher', 'continuous-assessment'), 'Marks');
+  assert.equal(getActiveNavLabel('teacher', 'semester-results'), 'Results');
   assert.equal(getActiveNavLabel('teacher', 'performance'), 'Perf.');
   assert.equal(getActiveNavLabel('teacher', 'audit-log'), 'Audit');
   assert.equal(getActiveNavLabel('teacher', 'user-profile'), 'Profile');

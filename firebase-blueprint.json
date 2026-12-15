@@ -385,6 +385,7 @@
             "mid_exam",
             "continuous_assessment",
             "form_fillup",
+            "semester_result",
             "student_roster",
             "faculty_allocation",
             "governance",
@@ -429,6 +430,49 @@
         "updatedBy": { "type": "string", "description": "Admin email or name", "maxLength": 160 }
       },
       "required": ["teacherId", "partKeys", "subjectPartKeys", "studentClassIds", "coordinatedClassIds"]
+    },
+    "StudentSemesterResult": {
+      "title": "StudentSemesterResult",
+      "description": "Official per-student, per-semester BTEB exam result record supporting Section 1 passed GPA, Section 2 promoted-with-referred, and partial-pass with prior referred backlog",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Deterministic ID semres-<studentId>-<semester>", "maxLength": 160 },
+        "studentId": { "type": "string", "description": "Target student document ID", "maxLength": 128 },
+        "classId": { "type": "string", "description": "Current batch classId for scoped read isolation", "maxLength": 128 },
+        "semester": { "type": "string", "enum": ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"], "description": "Semester label (1st-8th)" },
+        "status": { "type": "string", "enum": ["passed", "referred"], "description": "Semester outcome status" },
+        "gpa": { "type": "number", "description": "Earned GPA (0.00-4.00) when passed or partial-pass with prior referred backlog; null when current semester is ref" },
+        "referredSubjectCodes": { "type": "array", "description": "Cumulative BTEB referred subject codes across the student pathway with optional (T), (P), (T,P) tags when referred (max 40); empty array when passed" },
+        "referredSubjectsCount": { "type": "number", "description": "Automatic count matching referredSubjectCodes length (0..40)" },
+        "referredSemestersCount": { "type": "number", "description": "Distinct referred semesters (0..8) resolved from board gpaN: ref flags or referredSubjectCodes" },
+        "referredSemesters": { "type": "array", "description": "Explicit referred semester labels (e.g. ['3rd', '4th', '5th']) resolved from official BTEB gpa1..gpaN entries" },
+        "semesterGpas": { "type": "object", "description": "Per-semester board GPA / 'ref' map (e.g. { '1st': 3.02, '3rd': 'ref' })" },
+        "publicationSection": { "type": "string", "enum": ["passed", "promoted_referred", "not_promoted"], "description": "BTEB official publication section classification" },
+        "academicYear": { "type": "string", "description": "Academic year", "maxLength": 32 },
+        "examSession": { "type": "string", "description": "BTEB board examination session", "maxLength": 64 },
+        "remarks": { "type": "string", "description": "Official registrar note", "maxLength": 300 },
+        "enteredBy": { "type": "string", "description": "Administrator email or name", "maxLength": 160 },
+        "enteredById": { "type": "string", "description": "Firebase Auth UID of creator", "maxLength": 128 },
+        "enteredAt": { "type": "string", "description": "ISO creation timestamp", "maxLength": 64 },
+        "updatedBy": { "type": "string", "description": "Last updater email or name", "maxLength": 160 },
+        "updatedById": { "type": "string", "description": "Firebase Auth UID of last updater", "maxLength": 128 },
+        "updatedAt": { "type": "string", "description": "ISO update timestamp", "maxLength": 64 }
+      },
+      "required": [
+        "studentId",
+        "classId",
+        "semester",
+        "status",
+        "gpa",
+        "referredSubjectCodes",
+        "referredSubjectsCount",
+        "enteredBy",
+        "enteredById",
+        "enteredAt",
+        "updatedBy",
+        "updatedById",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -483,6 +527,10 @@
     "/formFillupRecords/{recordId}": {
       "schema": "FormFillupStudentRecord",
       "description": "Per-student exam result inputs, calculated form fill-up fees in Tk, and payment clearance status"
+    },
+    "/semesterResults/{resultId}": {
+      "schema": "StudentSemesterResult",
+      "description": "Official semester GPA and referred subject result ledger with admin-only writes and class-scoped teacher reads"
     },
     "/continuousAssessmentConfigs/{configId}": {
       "schema": "ContinuousAssessmentConfig",

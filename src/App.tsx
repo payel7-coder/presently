@@ -19,6 +19,7 @@ import { UserProfileView } from './components/UserProfileView';
 import { ResetPasswordView } from './components/ResetPasswordView';
 import { StudentPerformanceDashboard } from './components/StudentPerformanceDashboard';
 import { AuditLogView } from './components/AuditLogView';
+import { SemesterResultManager } from './components/SemesterResultManager';
 import { extractResetRouteFromLocation } from './utils/passwordResetLogic';
 import { AssessmentType, SubjectPart } from './types/attendance';
 
@@ -237,6 +238,9 @@ function AttendanceApp() {
             {activeTab === 'form-fillup' && (
               <FormFillupManager initialClassId={activeFormFillupClassId} />
             )}
+            {activeTab === 'semester-results' && (
+              <SemesterResultManager onViewStudentProfile={handleOpenStudentProfile} />
+            )}
             {activeTab === 'performance' && (
               <StudentPerformanceDashboard
                 initialSubjectId={activeSubjectId}
@@ -325,6 +329,9 @@ function AttendanceApp() {
             )}
             {activeTab === 'form-fillup' && (
               <FormFillupManager initialClassId={activeFormFillupClassId} />
+            )}
+            {activeTab === 'semester-results' && (
+              <SemesterResultManager onViewStudentProfile={handleOpenStudentProfile} />
             )}
             {activeTab === 'performance' && (
               <StudentPerformanceDashboard

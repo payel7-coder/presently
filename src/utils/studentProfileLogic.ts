@@ -8,6 +8,7 @@ import {
   Student,
   StudentAssignmentEvaluation,
   StudentAttendanceStats,
+  StudentSemesterResult,
   Subject,
   SubjectAssignment,
   SubjectPart,
@@ -21,6 +22,10 @@ import {
   createDefaultFeeConfig,
   FeeBreakdown,
 } from './formFillupLogic';
+import {
+  StudentSemesterResultSummary,
+  summarizeStudentSemesterResults,
+} from './semesterResultLogic';
 
 export interface StudentSubjectPerformanceRow {
   subject: Subject;
@@ -73,6 +78,7 @@ export interface StudentProfileDossier {
   formFillupRecord?: FormFillupStudentRecord;
   formFillupFeeConfig?: FormFillupFeeConfig;
   formFillupBreakdown?: FeeBreakdown;
+  semesterResultSummary: StudentSemesterResultSummary;
   totalCreditsEnrolled: number;
   eligibleSubjectsCount: number;
   atRiskSubjectsCount: number;
@@ -90,6 +96,7 @@ export interface BuildStudentDossierParams {
   studentEvaluations: StudentAssignmentEvaluation[];
   formFillupRecords: FormFillupStudentRecord[];
   formFillupFeeConfigs: FormFillupFeeConfig[];
+  semesterResults?: StudentSemesterResult[];
 }
 
 export function buildStudentProfileDossier(
@@ -107,6 +114,7 @@ export function buildStudentProfileDossier(
     studentEvaluations,
     formFillupRecords,
     formFillupFeeConfigs,
+    semesterResults = [],
   } = params;
 
   const classGroup = classes.find(c => c.id === student.classId);
@@ -294,6 +302,11 @@ export function buildStudentProfileDossier(
     r => r.combinedSessions > 0 && !r.isAtRisk
   ).length;
   const atRiskSubjectsCount = subjectRows.filter(r => r.isAtRisk).length;
+  const semesterResultSummary = summarizeStudentSemesterResults(
+    student.id,
+    semesterResults,
+    subjects
+  );
 
   return {
     student,
@@ -306,6 +319,7 @@ export function buildStudentProfileDossier(
     formFillupRecord,
     formFillupFeeConfig,
     formFillupBreakdown,
+    semesterResultSummary,
     totalCreditsEnrolled,
     eligibleSubjectsCount,
     atRiskSubjectsCount,

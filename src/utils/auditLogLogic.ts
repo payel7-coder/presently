@@ -48,6 +48,12 @@ export const AUDIT_CATEGORY_META: Record<AuditLogCategory, AuditCategoryMeta> = 
     shortLabel: 'Form Fill-up',
     description: 'Semester exam eligibility, fees, and clearance updates',
   },
+  semester_result: {
+    label: 'Semester Results',
+    shortLabel: 'Results',
+    description: 'Official semester GPA and referred subject result records',
+    adminOnly: true,
+  },
   student_roster: {
     label: 'Student Roster',
     shortLabel: 'Roster',
@@ -74,6 +80,7 @@ export const AUDIT_CATEGORY_META: Record<AuditLogCategory, AuditCategoryMeta> = 
 };
 
 export const ADMIN_ONLY_AUDIT_CATEGORIES = new Set<AuditLogCategory>([
+  'semester_result',
   'student_roster',
   'faculty_allocation',
   'governance',

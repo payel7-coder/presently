@@ -11,6 +11,7 @@ import {
   StudentClassTestMark,
   StudentContinuousAssessmentMark,
   StudentMidExamMark,
+  StudentSemesterResult,
   SubjectAssignment,
   User,
 } from '../types/attendance';
@@ -33,6 +34,7 @@ export interface DevPreviewDataset {
   midExamMarks: StudentMidExamMark[];
   classTests: ClassTest[];
   classTestMarks: StudentClassTestMark[];
+  semesterResults: StudentSemesterResult[];
   auditLogs: AuditLogEntry[];
 }
 
@@ -680,6 +682,68 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     }),
   ];
 
+  const semesterResults: StudentSemesterResult[] = [
+    {
+      id: 'semres-preview-stu-1-1st',
+      studentId: 'preview-stu-1',
+      classId: 'class-cst-1',
+      semester: '1st',
+      status: 'passed',
+      gpa: 3.74,
+      referredSubjectCodes: [],
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      academicYear: '2026-2027',
+      examSession: 'May-June 2026',
+      remarks: 'Cleared all subjects in regular BTEB examination.',
+      enteredBy: adminUser.email,
+      enteredById: adminUser.id,
+      enteredAt: `${yesterday}T12:00:00.000Z`,
+      updatedBy: adminUser.email,
+      updatedById: adminUser.id,
+      updatedAt: `${yesterday}T12:00:00.000Z`,
+    },
+    {
+      id: 'semres-preview-stu-2-1st',
+      studentId: 'preview-stu-2',
+      classId: 'class-cst-1',
+      semester: '1st',
+      status: 'referred',
+      gpa: null,
+      referredSubjectCodes: ['25911(T)', '25711(P)'],
+      referredSubjectsCount: 2,
+      referredSemestersCount: 1,
+      academicYear: '2026-2027',
+      examSession: 'May-June 2026',
+      remarks: 'Referred in Mathematics-I (Theory) and Bangla-I (Practical).',
+      enteredBy: adminUser.email,
+      enteredById: adminUser.id,
+      enteredAt: `${yesterday}T12:15:00.000Z`,
+      updatedBy: adminUser.email,
+      updatedById: adminUser.id,
+      updatedAt: `${yesterday}T12:15:00.000Z`,
+    },
+    {
+      id: 'semres-preview-stu-3-1st',
+      studentId: 'preview-stu-3',
+      classId: 'class-cst-1',
+      semester: '1st',
+      status: 'passed',
+      gpa: 3.38,
+      referredSubjectCodes: [],
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      academicYear: '2026-2027',
+      examSession: 'May-June 2026',
+      enteredBy: adminUser.email,
+      enteredById: adminUser.id,
+      enteredAt: `${yesterday}T12:30:00.000Z`,
+      updatedBy: adminUser.email,
+      updatedById: adminUser.id,
+      updatedAt: `${yesterday}T12:30:00.000Z`,
+    },
+  ];
+
   return {
     currentUser: role === 'admin' ? adminUser : teacherUser,
     users,
@@ -695,6 +759,7 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
     midExamMarks,
     classTests,
     classTestMarks,
+    semesterResults,
     auditLogs,
   };
 }

@@ -59,6 +59,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
     studentEvaluations,
     formFillupRecords,
     formFillupFeeConfigs,
+    semesterResults,
     updateStudent,
   } = useAttendance();
 
@@ -101,6 +102,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
       studentEvaluations,
       formFillupRecords,
       formFillupFeeConfigs,
+      semesterResults,
     });
   }, [
     student,
@@ -114,6 +116,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
     studentEvaluations,
     formFillupRecords,
     formFillupFeeConfigs,
+    semesterResults,
   ]);
 
   if (!student || !dossier) {
@@ -148,6 +151,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
     formFillupRecord,
     formFillupFeeConfig,
     formFillupBreakdown,
+    semesterResultSummary,
     totalCreditsEnrolled,
     eligibleSubjectsCount,
     atRiskSubjectsCount,
@@ -1020,6 +1024,87 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Official Semester Results Summary */}
+            <div className="border-t border-slate-200">
+              <div className="px-5 py-3.5 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Official Semester Result Ledger ({semesterResultSummary.totalRecordedSemesters})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Active Ref. Subjects: <strong className="font-mono text-slate-900">{semesterResultSummary.totalReferredSubjectsCount}</strong> · Ref. Semesters: <strong className="font-mono text-slate-900">{semesterResultSummary.referredSemestersCount}</strong>
+                    {semesterResultSummary.hasClearedPreviousReferred && (
+                      <span className="ml-1.5 text-emerald-700 font-semibold">· Backlog Cleared</span>
+                    )}
+                  </p>
+                </div>
+                {semesterResultSummary.averagePassedGpa !== null && (
+                  <span className="text-xs font-mono font-bold text-emerald-700 shrink-0">
+                    Avg GPA {semesterResultSummary.averagePassedGpa.toFixed(2)}
+                  </span>
+                )}
+              </div>
+
+              {semesterResultSummary.referredBySemester.length > 0 && (
+                <div className="px-5 py-2.5 bg-rose-50/50 border-b border-rose-100 text-[11px] space-y-1">
+                  <p className="font-semibold text-rose-800">
+                    Active Pathway Referred Breakdown ({semesterResultSummary.referredSemestersCount} Sem):
+                  </p>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-700 font-mono">
+                    {semesterResultSummary.referredBySemester.map(bucket => (
+                      <span key={bucket.semester}>
+                        <strong className="text-rose-800">{bucket.semester}:</strong>{' '}
+                        {bucket.items.map(i => i.code).join(', ')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {semesterResultSummary.results.length === 0 ? (
+                <div className="px-5 py-6 text-center text-xs text-slate-500">
+                  No official semester GPA or referred subject results entered yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 text-xs tabular-nums">
+                  {semesterResultSummary.results.map(res => {
+                    const rowSemCount =
+                      res.status === 'referred'
+                        ? res.referredSemestersCount ??
+                          (semesterResultSummary.latestResult?.id === res.id
+                            ? semesterResultSummary.referredSemestersCount
+                            : undefined)
+                        : 0;
+                    return (
+                      <div key={res.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900">
+                            {res.semester} Semester
+                          </p>
+                          <p className="text-[11px] text-slate-500 font-mono break-words">
+                            {res.status === 'passed'
+                              ? 'Passed all subjects'
+                              : `Referred: ${res.referredSubjectCodes.join(', ')}`}
+                          </p>
+                        </div>
+                        <span
+                          className={`font-mono font-bold shrink-0 ${
+                            res.status === 'passed' ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {res.status === 'passed'
+                            ? `GPA ${res.gpa?.toFixed(2)}`
+                            : rowSemCount && rowSemCount > 1
+                              ? `${res.referredSubjectsCount} Ref (${rowSemCount} Sem)`
+                              : `${res.referredSubjectsCount} Ref`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

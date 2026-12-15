@@ -30,6 +30,7 @@ import {
   FileCheck2,
   TrendingUp,
   ScrollText,
+  GraduationCap,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -56,6 +57,7 @@ const NAV_ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string 
   users: Users,
   school: School,
   'scroll-text': ScrollText,
+  'graduation-cap': GraduationCap,
 };
 
 export const Navbar: React.FC<NavbarProps> = ({

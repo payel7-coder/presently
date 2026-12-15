@@ -649,7 +649,7 @@ service cloud.firestore {
         && isNonEmptyStr(data.action, 80)
         && data.category in [
           'attendance', 'coursework', 'class_test', 'mid_exam',
-          'continuous_assessment', 'form_fillup', 'student_roster',
+          'continuous_assessment', 'form_fillup', 'semester_result', 'student_roster',
           'faculty_allocation', 'governance', 'account'
         ]
         && data.severity in ['info', 'warning', 'critical']
@@ -667,6 +667,83 @@ service cloud.firestore {
         && isOptStr(data, 'classId', 128)
         && isOptStr(data, 'semester', 32)
         && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 32));
+    }
+
+    function isValidSemesterResultSchema(data, resultId) {
+      return data.keys().hasAll([
+          'studentId', 'classId', 'semester', 'status', 'gpa',
+          'referredSubjectCodes', 'referredSubjectsCount',
+          'enteredBy', 'enteredById', 'enteredAt',
+          'updatedBy', 'updatedById', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'classId', 'semester', 'status', 'gpa',
+          'referredSubjectCodes', 'referredSubjectsCount', 'referredSemestersCount',
+          'referredSemesters', 'semesterGpas', 'publicationSection',
+          'academicYear', 'examSession', 'remarks',
+          'enteredBy', 'enteredById', 'enteredAt',
+          'updatedBy', 'updatedById', 'updatedAt'
+        ])
+        && (!('id' in data) || data.id == resultId)
+        && isValidId(data.studentId)
+        && isValidId(data.classId)
+        && data.semester in ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
+        && resultId == ('semres-' + data.studentId + '-' + data.semester)
+        && data.status in ['passed', 'referred']
+        && (!('publicationSection' in data) || data.publicationSection in ['passed', 'promoted_referred', 'not_promoted'])
+        && (!('semesterGpas' in data) || (data.semesterGpas is map && data.semesterGpas.size() <= 8))
+        && (
+          (
+            data.status == 'passed'
+            && data.gpa is number
+            && data.gpa >= 0
+            && data.gpa <= 4.0
+            && data.referredSubjectCodes is list
+            && data.referredSubjectCodes.size() == 0
+            && data.referredSubjectsCount == 0
+            && (!('referredSemestersCount' in data) || data.referredSemestersCount == 0)
+            && (!('referredSemesters' in data) || (data.referredSemesters is list && data.referredSemesters.size() == 0))
+          )
+          || (
+            data.status == 'referred'
+            && (
+              data.gpa == null
+              || (
+                data.gpa is number
+                && data.gpa >= 0
+                && data.gpa <= 4.0
+                && 'referredSemesters' in data
+                && data.referredSemesters is list
+                && data.referredSemesters.size() >= 1
+                && !(data.semester in data.referredSemesters)
+              )
+            )
+            && (!('referredSemesters' in data) || (
+              data.referredSemesters is list
+              && data.referredSemesters.size() >= 1
+              && data.referredSemesters.size() <= 8
+              && data.referredSemesters.hasOnly(['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'])
+            ))
+            && data.referredSubjectCodes is list
+            && data.referredSubjectCodes.size() >= 1
+            && data.referredSubjectCodes.size() <= 40
+            && data.referredSubjectsCount == data.referredSubjectCodes.size()
+            && (!('referredSemestersCount' in data) || (data.referredSemestersCount is int && data.referredSemestersCount >= 1 && data.referredSemestersCount <= 8))
+            && data.referredSubjectCodes[0] is string
+            && data.referredSubjectCodes[0].size() >= 2
+            && data.referredSubjectCodes[0].size() <= 24
+            && data.referredSubjectCodes[0].matches('^([A-Za-z0-9][A-Za-z0-9-]{1,23}|[A-Za-z0-9][A-Za-z0-9-]{1,18}\\((T|P|T,P)\\))$')
+          )
+        )
+        && isOptStr(data, 'academicYear', 32)
+        && isOptStr(data, 'examSession', 64)
+        && isOptStr(data, 'remarks', 300)
+        && isNonEmptyStr(data.enteredBy, 160)
+        && isValidId(data.enteredById)
+        && isNonEmptyStr(data.enteredAt, 64)
+        && isNonEmptyStr(data.updatedBy, 160)
+        && isValidId(data.updatedById)
+        && isNonEmptyStr(data.updatedAt, 64);
     }
 
     // =====================================================================
@@ -940,6 +1017,33 @@ service cloud.firestore {
         && incoming().studentId == existing().studentId
         && (isAdmin() || isFormFillupCoordinator(existing().classId));
       allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    match /semesterResults/{resultId} {
+      allow get: if isValidId(resultId) && (
+        isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && existing().classId in teacherScopeDoc().studentClassIds)
+      );
+      allow list: if isAdmin()
+        || (isApprovedTeacher() && hasTeacherScopeDoc() && resource.data.classId in teacherScopeDoc().studentClassIds);
+      allow create: if isAdmin()
+        && isValidId(resultId)
+        && isValidSemesterResultSchema(incoming(), resultId)
+        && incoming().enteredById == request.auth.uid
+        && incoming().updatedById == request.auth.uid
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId))
+        && incoming().classId == get(/databases/$(database)/documents/students/$(incoming().studentId)).data.classId;
+      allow update: if isAdmin()
+        && isValidId(resultId)
+        && isValidSemesterResultSchema(incoming(), resultId)
+        && incoming().studentId == existing().studentId
+        && incoming().semester == existing().semester
+        && incoming().enteredById == existing().enteredById
+        && incoming().enteredAt == existing().enteredAt
+        && incoming().updatedById == request.auth.uid
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId))
+        && incoming().classId == get(/databases/$(database)/documents/students/$(incoming().studentId)).data.classId;
+      allow delete: if isAdmin() && isValidId(resultId);
     }
 
     match /continuousAssessmentConfigs/{configId} {

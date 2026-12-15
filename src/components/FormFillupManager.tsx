@@ -13,8 +13,12 @@ import {
   calculateStudentFormFillupFee,
   canEditFormFillupFeeConfig,
   clampWholeCount,
+  countSemesterPracticalSubjects,
   createDefaultFeeConfig,
   DEFAULT_BTEB_FORM_FILLUP_RATES,
+  DerivedFormFillupResult,
+  deriveFormFillupInputFromSemesterResults,
+  doesFormFillupRecordDifferFromOfficialResult,
   exportFormFillupToCSV,
   FeeBreakdown,
   filterVisibleFormFillupClasses,
@@ -42,6 +46,8 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  RefreshCw,
+  BookOpenCheck,
   Users,
   Wallet,
   Eye,
@@ -84,9 +90,11 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
     currentUser,
     isAdmin,
     classes,
+    subjects,
     teachers,
     users,
     students,
+    semesterResults,
     formFillupResponsibilities,
     formFillupFeeConfigs,
     formFillupRecords,
@@ -185,7 +193,30 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
   const [hasUnsavedRecords, setHasUnsavedRecords] = useState<boolean>(false);
   const [isSavingRecords, setIsSavingRecords] = useState<boolean>(false);
 
-  // Sync student drafts when semester or Firestore records update
+  const defaultSemesterPracticalCount = useMemo(
+    () =>
+      selectedClass
+        ? countSemesterPracticalSubjects(selectedClass.semester, subjects)
+        : 0,
+    [selectedClass, subjects]
+  );
+
+  // Derive Form Fill-up status, referred counts, practical counts & notes from Official Semester Results
+  const derivedByStudentId = useMemo<Record<string, DerivedFormFillupResult>>(() => {
+    if (!selectedClass) return {};
+    const map: Record<string, DerivedFormFillupResult> = {};
+    activeClassStudents.forEach(stu => {
+      map[stu.id] = deriveFormFillupInputFromSemesterResults({
+        studentId: stu.id,
+        targetSemester: selectedClass.semester,
+        semesterResults,
+        subjects,
+      });
+    });
+    return map;
+  }, [selectedClass, activeClassStudents, semesterResults, subjects]);
+
+  // Sync student drafts when semester, saved records, or derived official results update
   useEffect(() => {
     if (!selectedClass) {
       setStudentDrafts({});
@@ -209,28 +240,52 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
           paymentStatus: existing.paymentStatus,
         };
       } else {
-        nextDrafts[stu.id] = {
-          studentId: stu.id,
-          resultStatus: 'regular',
-          referredSubjectsCount: 0,
-          referredSemestersCount: 0,
-          practicalSubjectsCount: 0,
-          applyDelayFee: false,
-          resultSummaryNote: '',
-          paymentStatus: 'pending',
-        };
+        const derived = derivedByStudentId[stu.id];
+        nextDrafts[stu.id] = derived
+          ? {
+              studentId: stu.id,
+              resultStatus: derived.resultStatus,
+              referredSubjectsCount: derived.referredSubjectsCount,
+              referredSemestersCount: derived.referredSemestersCount,
+              practicalSubjectsCount: derived.practicalSubjectsCount,
+              applyDelayFee: false,
+              resultSummaryNote: derived.resultSummaryNote,
+              paymentStatus: 'pending',
+            }
+          : {
+              studentId: stu.id,
+              resultStatus: 'regular',
+              referredSubjectsCount: 0,
+              referredSemestersCount: 0,
+              practicalSubjectsCount: defaultSemesterPracticalCount,
+              applyDelayFee: false,
+              resultSummaryNote: '',
+              paymentStatus: 'pending',
+            };
       }
     });
     setStudentDrafts(nextDrafts);
     setHasUnsavedRecords(false);
-  }, [selectedClass, activeClassStudents, formFillupRecords]);
+  }, [
+    selectedClass,
+    activeClassStudents,
+    formFillupRecords,
+    derivedByStudentId,
+    defaultSemesterPracticalCount,
+  ]);
 
   // Filters & search & breakdown modal
   const [searchTerm, setSearchTerm] = useState('');
   const [resultFilter, setResultFilter] = useState<
     'all' | 'regular' | 'referred' | 'delay' | 'paid' | 'pending'
   >('all');
-  const [bulkPracticalInput, setBulkPracticalInput] = useState<string>('3');
+  const [bulkPracticalInput, setBulkPracticalInput] = useState<string>('5');
+
+  useEffect(() => {
+    if (selectedClass) {
+      setBulkPracticalInput(String(defaultSemesterPracticalCount));
+    }
+  }, [selectedClass, defaultSemesterPracticalCount]);
   const [breakdownModalStudent, setBreakdownModalStudent] = useState<{
     student: Student;
     draft: StudentDraftRow;
@@ -315,8 +370,68 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
       students: activeClassStudents,
       records: liveDraftRecords,
       feeConfig: effectiveFeeConfig,
+      defaultPracticalCount: defaultSemesterPracticalCount,
+      semesterResults,
+      subjects,
     });
-  }, [activeClassStudents, liveDraftRecords, effectiveFeeConfig]);
+  }, [
+    activeClassStudents,
+    liveDraftRecords,
+    effectiveFeeConfig,
+    defaultSemesterPracticalCount,
+    semesterResults,
+    subjects,
+  ]);
+
+  const resultLinkStats = useMemo(() => {
+    let matchedCount = 0;
+    let passedCount = 0;
+    let referredCount = 0;
+    let unpaidOutOfSyncCount = 0;
+    let unsavedAutoCount = 0;
+
+    if (!selectedClass) {
+      return {
+        matchedCount,
+        passedCount,
+        referredCount,
+        unpaidOutOfSyncCount,
+        unsavedAutoCount,
+      };
+    }
+
+    activeClassStudents.forEach(stu => {
+      const derived = derivedByStudentId[stu.id];
+      const draft = studentDrafts[stu.id];
+      const hasSaved = formFillupRecords.some(
+        r => r.classId === selectedClass.id && r.studentId === stu.id
+      );
+
+      if (derived && derived.sourceStatus !== 'no_result') {
+        matchedCount += 1;
+        if (derived.sourceStatus === 'passed') passedCount += 1;
+        else referredCount += 1;
+
+        if (!hasSaved) unsavedAutoCount += 1;
+
+        if (
+          draft &&
+          (draft.paymentStatus === 'pending' || draft.paymentStatus === 'verified') &&
+          doesFormFillupRecordDifferFromOfficialResult(draft, derived)
+        ) {
+          unpaidOutOfSyncCount += 1;
+        }
+      }
+    });
+
+    return {
+      matchedCount,
+      passedCount,
+      referredCount,
+      unpaidOutOfSyncCount,
+      unsavedAutoCount,
+    };
+  }, [selectedClass, activeClassStudents, derivedByStudentId, studentDrafts, formFillupRecords]);
 
   const filteredStudents = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -491,6 +606,109 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
     });
   };
 
+  const handleSyncAllFromOfficialResults = () => {
+    if (!selectedClass) return;
+    let changedCount = 0;
+    let alreadyMatchedCount = 0;
+    let skippedFinalizedCount = 0;
+
+    const next: Record<string, StudentDraftRow> = { ...studentDrafts };
+    activeClassStudents.forEach(stu => {
+      const derived = derivedByStudentId[stu.id];
+      if (!derived || derived.sourceStatus === 'no_result') return;
+      const cur = next[stu.id] || {
+        studentId: stu.id,
+        resultStatus: 'regular' as FormFillupResultStatus,
+        referredSubjectsCount: 0,
+        referredSemestersCount: 0,
+        practicalSubjectsCount: defaultSemesterPracticalCount,
+        applyDelayFee: false,
+        resultSummaryNote: '',
+        paymentStatus: 'pending' as FormFillupPaymentStatus,
+      };
+      if (cur.paymentStatus === 'paid' || cur.paymentStatus === 'submitted') {
+        skippedFinalizedCount += 1;
+        return;
+      }
+      const isDifferent =
+        cur.resultStatus !== derived.resultStatus ||
+        cur.referredSubjectsCount !== derived.referredSubjectsCount ||
+        cur.referredSemestersCount !== derived.referredSemestersCount ||
+        cur.practicalSubjectsCount !== derived.practicalSubjectsCount ||
+        cur.resultSummaryNote !== derived.resultSummaryNote;
+
+      next[stu.id] = {
+        ...cur,
+        resultStatus: derived.resultStatus,
+        referredSubjectsCount: derived.referredSubjectsCount,
+        referredSemestersCount: derived.referredSemestersCount,
+        practicalSubjectsCount: derived.practicalSubjectsCount,
+        resultSummaryNote: derived.resultSummaryNote,
+      };
+      if (isDifferent) {
+        changedCount += 1;
+      } else {
+        alreadyMatchedCount += 1;
+      }
+    });
+
+    setStudentDrafts(next);
+
+    if (changedCount > 0) {
+      setHasUnsavedRecords(true);
+      setStatusMessage({
+        type: 'success',
+        text: `Synced fee inputs for ${changedCount} updated student(s) from Official Semester Results.${skippedFinalizedCount > 0 ? ` (${skippedFinalizedCount} paid/submitted record preserved.)` : ''} Click Save Form Fill-up Records to persist.`,
+      });
+    } else if (alreadyMatchedCount > 0) {
+      setStatusMessage({
+        type: 'success',
+        text: `All ${alreadyMatchedCount} matched unpaid student(s) are already up to date with Official Semester Results.${skippedFinalizedCount > 0 ? ` (${skippedFinalizedCount} paid/submitted record preserved.)` : ''}`,
+      });
+    } else {
+      setStatusMessage({
+        type: 'success',
+        text:
+          skippedFinalizedCount > 0
+            ? `All ${skippedFinalizedCount} matched record(s) are already Paid or Submitted and were preserved.`
+            : 'No published official semester results found to sync for this batch.',
+      });
+    }
+  };
+
+  const handleApplyOfficialResultForStudent = (student: Student) => {
+    const derived = derivedByStudentId[student.id];
+    if (!derived || derived.sourceStatus === 'no_result') return;
+    setStudentDrafts(prev => {
+      const cur = prev[student.id] || {
+        studentId: student.id,
+        resultStatus: 'regular' as FormFillupResultStatus,
+        referredSubjectsCount: 0,
+        referredSemestersCount: 0,
+        practicalSubjectsCount: defaultSemesterPracticalCount,
+        applyDelayFee: false,
+        resultSummaryNote: '',
+        paymentStatus: 'pending' as FormFillupPaymentStatus,
+      };
+      return {
+        ...prev,
+        [student.id]: {
+          ...cur,
+          resultStatus: derived.resultStatus,
+          referredSubjectsCount: derived.referredSubjectsCount,
+          referredSemestersCount: derived.referredSemestersCount,
+          practicalSubjectsCount: derived.practicalSubjectsCount,
+          resultSummaryNote: derived.resultSummaryNote,
+        },
+      };
+    });
+    setHasUnsavedRecords(true);
+    setStatusMessage({
+      type: 'success',
+      text: `Applied official ${derived.sourceSemester} result for ${student.name}. Click Save Form Fill-up Records to persist.`,
+    });
+  };
+
   const handleSaveStudentRecords = async () => {
     if (!selectedClass || !effectiveFeeConfig) return;
     setIsSavingRecords(true);
@@ -642,7 +860,10 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
       students: activeClassStudents,
       records: liveDraftRecords,
       feeConfig: effectiveFeeConfig,
+      defaultPracticalCount: defaultSemesterPracticalCount,
       coordinator: activeCoordinator,
+      semesterResults,
+      subjects,
     });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1301,6 +1522,67 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                 </div>
               </div>
 
+              {/* Official Semester Results Integration Strip */}
+              {activeClassStudents.length > 0 && (
+                <div className="px-4 sm:px-5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                    <BookOpenCheck
+                      className={`w-4 h-4 shrink-0 ${
+                        resultLinkStats.matchedCount > 0 ? 'text-emerald-600' : 'text-slate-400'
+                      }`}
+                    />
+                    {resultLinkStats.matchedCount > 0 ? (
+                      <span>
+                        <strong className="text-slate-900">Official Semester Results Linked:</strong>{' '}
+                        {resultLinkStats.matchedCount}/{activeClassStudents.length} matched (
+                        <span className="text-emerald-700 font-semibold">
+                          {resultLinkStats.passedCount} Passed
+                        </span>
+                        {' · '}
+                        <span className="text-amber-700 font-semibold">
+                          {resultLinkStats.referredCount} Referred
+                        </span>
+                        )
+                        {resultLinkStats.unsavedAutoCount > 0 && (
+                          <span className="text-slate-500">
+                            {' · '}Auto-filled {resultLinkStats.unsavedAutoCount} new draft(s)
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span>
+                        No official semester results recorded yet for this batch — using regular{' '}
+                        {selectedClass.semester} Sem defaults ({defaultSemesterPracticalCount} practicals).
+                      </span>
+                    )}
+                    {resultLinkStats.unpaidOutOfSyncCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                        {resultLinkStats.unpaidOutOfSyncCount} row(s) differ from latest results
+                      </span>
+                    )}
+                  </div>
+
+                  {resultLinkStats.matchedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSyncAllFromOfficialResults}
+                      className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors ${
+                        resultLinkStats.unpaidOutOfSyncCount > 0
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600'
+                          : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>
+                        {resultLinkStats.unpaidOutOfSyncCount > 0
+                          ? `Sync ${resultLinkStats.unpaidOutOfSyncCount} Updated Result(s)`
+                          : 'Sync from Official Results'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               {activeClassStudents.length === 0 ? (
                 <div className="p-12 text-center">
                   <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
@@ -1334,18 +1616,21 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs">
                       {filteredStudents.map(stu => {
+                        const derived = derivedByStudentId[stu.id];
                         const draft = studentDrafts[stu.id] || {
                           studentId: stu.id,
                           resultStatus: 'regular' as FormFillupResultStatus,
                           referredSubjectsCount: 0,
                           referredSemestersCount: 0,
-                          practicalSubjectsCount: 0,
+                          practicalSubjectsCount: defaultSemesterPracticalCount,
                           applyDelayFee: false,
                           resultSummaryNote: '',
                           paymentStatus: 'pending' as FormFillupPaymentStatus,
                         };
                         const breakdown = calculateStudentFormFillupFee(effectiveFeeConfig, draft);
                         const isRegularOnly = draft.resultStatus === 'regular';
+                        const hasResultMismatch =
+                          derived && doesFormFillupRecordDifferFromOfficialResult(draft, derived);
 
                         return (
                           <tr key={stu.id} className="hover:bg-slate-50/70 transition-colors">
@@ -1368,20 +1653,57 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                               </div>
                             </td>
                             <td className="py-3 px-3">
-                              <select
-                                aria-label={`Result status for ${stu.name}`}
-                                value={draft.resultStatus}
-                                onChange={e =>
-                                  updateStudentDraft(stu.id, {
-                                    resultStatus: e.target.value as FormFillupResultStatus,
-                                  })
-                                }
-                                className="h-8 px-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                              >
-                                <option value="regular">Regular (All Passed)</option>
-                                <option value="regular_with_referred">Regular + Referred</option>
-                                <option value="referred_only">Referred Only</option>
-                              </select>
+                              <div className="space-y-1">
+                                <select
+                                  aria-label={`Result status for ${stu.name}`}
+                                  value={draft.resultStatus}
+                                  onChange={e =>
+                                    updateStudentDraft(stu.id, {
+                                      resultStatus: e.target.value as FormFillupResultStatus,
+                                    })
+                                  }
+                                  className="h-8 px-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                                >
+                                  <option value="regular">Regular (All Passed)</option>
+                                  <option value="regular_with_referred">Regular + Referred</option>
+                                  <option value="referred_only">Referred Only</option>
+                                </select>
+                                {derived && derived.sourceStatus !== 'no_result' && (
+                                  <div className="text-[10px] leading-tight">
+                                    {hasResultMismatch ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApplyOfficialResultForStudent(stu)}
+                                        className="font-semibold text-amber-700 hover:text-amber-800 hover:underline inline-flex items-center gap-1 text-left"
+                                      >
+                                        <span>
+                                          Official: {derived.sourceSemester}{' '}
+                                          {derived.sourceStatus === 'referred'
+                                            ? `Ref (${derived.referredSubjectsCount}S/${derived.referredSemestersCount} Sem)`
+                                            : `GPA ${derived.latestGpa?.toFixed(2) ?? '--'}`}
+                                        </span>
+                                        <span>· Apply</span>
+                                      </button>
+                                    ) : derived.sourceStatus === 'passed' ? (
+                                      <span className="text-emerald-700 font-medium">
+                                        Official: {derived.sourceSemester} GPA{' '}
+                                        {derived.latestGpa?.toFixed(2) ?? '--'}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700 font-medium">
+                                        Official: {derived.sourceSemester}{' '}
+                                        {derived.latestGpa !== null
+                                          ? `GPA ${derived.latestGpa.toFixed(2)} + Backlog`
+                                          : derived.isSameSemesterRetake
+                                            ? 'Ref · Retake'
+                                            : derived.isNonPromotedIrregular
+                                              ? 'Ref · Irregular (4+ Ref)'
+                                              : 'Ref · Promoted w/ Backlog'}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 px-2 text-center">
                               <input
@@ -1454,7 +1776,7 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                                     resultSummaryNote: e.target.value,
                                   })
                                 }
-                                className="w-36 h-8 px-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                                className="w-48 h-8 px-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                               />
                             </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">

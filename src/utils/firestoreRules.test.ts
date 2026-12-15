@@ -101,6 +101,7 @@ test('firestore.rules prohibits blanket isApprovedUser() reads on student PII, a
     'formFillupResponsibilities',
     'formFillupFeeConfigs',
     'formFillupRecords',
+    'semesterResults',
     'continuousAssessmentConfigs',
     'continuousAssessmentMarks',
     'midExamConfigs',
@@ -144,6 +145,25 @@ test('firestore.rules enforces teacherScopes projection isolation, part-level sc
   assert.ok(studentsMatch);
   assert.match(studentsMatch[1], /existing\(\)\.classId in teacherScopeDoc\(\)\.studentClassIds/);
   assert.match(studentsMatch[1], /resource\.data\.classId in teacherScopeDoc\(\)\.studentClassIds/);
+
+  // /semesterResults strictly isolates teacher reads to studentClassIds and enforces admin-only writes & GPA/referred mutual exclusivity
+  const semResMatch = /match \/semesterResults\/\{resultId\} \{([\s\S]*?)\n\s{4}\}/.exec(rulesText);
+  assert.ok(semResMatch, 'Expected match /semesterResults/{resultId} block');
+  assert.match(semResMatch[1], /existing\(\)\.classId in teacherScopeDoc\(\)\.studentClassIds/);
+  assert.match(semResMatch[1], /resource\.data\.classId in teacherScopeDoc\(\)\.studentClassIds/);
+  assert.match(semResMatch[1], /allow create:\s*if\s*isAdmin\(\)/);
+  assert.match(semResMatch[1], /allow update:\s*if\s*isAdmin\(\)/);
+  assert.match(semResMatch[1], /allow delete:\s*if\s*isAdmin\(\)/);
+  assert.match(semResMatch[1], /incoming\(\)\.enteredById\s*==\s*request\.auth\.uid/);
+  assert.match(semResMatch[1], /incoming\(\)\.updatedById\s*==\s*request\.auth\.uid/);
+  assert.match(rulesText, /data\.status\s*==\s*'passed'\s*&&\s*data\.gpa is number[\s\S]*data\.referredSubjectCodes\.size\(\)\s*==\s*0/);
+  assert.match(
+    rulesText,
+    /data\.status\s*==\s*'referred'\s*&&\s*\(\s*data\.gpa\s*==\s*null\s*\|\|\s*\(\s*data\.gpa is number[\s\S]*!\(data\.semester in data\.referredSemesters\)[\s\S]*data\.referredSubjectCodes\.size\(\)\s*>=\s*1/
+  );
+  assert.match(rulesText, /data\.publicationSection in \['passed', 'promoted_referred', 'not_promoted'\]/);
+  assert.match(rulesText, /referredSemestersCount is int && data\.referredSemestersCount >= 1 && data\.referredSemestersCount <= 8/);
+  assert.ok(rulesText.includes('(T|P|T,P)'));
 
   // /formFillupFeeConfigs and /formFillupRecords list & get restricted to coordinatedClassIds
   for (const ffCol of ['formFillupFeeConfigs', 'formFillupRecords']) {

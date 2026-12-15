@@ -10,7 +10,8 @@ export type NavIconKey =
   | 'bar-chart-3'
   | 'users'
   | 'school'
-  | 'scroll-text';
+  | 'scroll-text'
+  | 'graduation-cap';
 
 export interface NavMenuItem {
   id: string;
@@ -69,6 +70,13 @@ export const TEACHER_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Fill-up',
     description: 'Semester exam eligibility & fee ledger',
     icon: 'receipt',
+  },
+  {
+    id: 'semester-results',
+    label: 'Results',
+    shortLabel: 'Results',
+    description: 'Official semester GPA & referred subject results',
+    icon: 'graduation-cap',
   },
   {
     id: 'performance',
@@ -149,6 +157,13 @@ export const ADMIN_NAV_ITEMS: NavMenuItem[] = [
     shortLabel: 'Fill-up',
     description: 'Exam fees, invoices & BTEB sheets',
     icon: 'receipt',
+  },
+  {
+    id: 'semester-results',
+    label: 'Results',
+    shortLabel: 'Results',
+    description: 'Official semester GPA & referred subject ledger',
+    icon: 'graduation-cap',
   },
   {
     id: 'performance',
