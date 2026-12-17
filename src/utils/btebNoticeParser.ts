@@ -28,6 +28,7 @@ export interface ParsedBtebStudentEntry {
   referredSubjectsCount: number;
   referredSemesters: string[];
   referredSemestersCount: number;
+  skippedFutureSemesters?: string[];
   rawSnippet: string;
 }
 
@@ -40,6 +41,7 @@ export interface ParsedBtebNoticeResult {
   passedCount: number;
   referredCount: number;
   partialPassBacklogCount: number;
+  skippedFutureSemesters: string[];
   warnings: string[];
 }
 
@@ -53,6 +55,18 @@ const DIGIT_SEMESTER: Record<string, (typeof BTEB_SEMESTERS)[number]> = {
   '7': '7th',
   '8': '8th',
 };
+
+/**
+ * Returns the latest completed BTEB board examination semester for a student batch.
+ * Students currently in `N`th semester have completed board exams up to `(N - 1)`th semester
+ * (e.g., for a 4th semester batch, the last completed exam is 3rd semester, so results exist till 3rd).
+ * For 1st semester batches (no earlier semester), returns `'1st'`.
+ */
+export function getLatestCompletedExamSemester(batchSemester?: string | null): string {
+  const rank = batchSemester ? (SEMESTER_ORDER_MAP[batchSemester] ?? 1) : 1;
+  if (rank <= 1) return '1st';
+  return BTEB_SEMESTERS[rank - 2] || '1st';
+}
 
 function stripBtebPageChrome(rawText: string): string {
   return String(rawText ?? '')
@@ -103,15 +117,25 @@ export function extractBtebNoticeMetadata(rawText: string): {
   };
 }
 
-function parseInnerGpaAndRefBody(
+function parseInnerGpaAndRefBodyWithMeta(
   body: string,
   containerType: 'parens' | 'braces',
   targetSemesterHint?: string | null,
-  subjects?: readonly Subject[]
-): Omit<ParsedBtebStudentEntry, 'rollNumber' | 'rawSnippet'> | null {
+  subjects?: readonly Subject[],
+  maxSemester?: string | null
+): {
+  entry: Omit<ParsedBtebStudentEntry, 'rollNumber' | 'rawSnippet'> | null;
+  skippedFutureSemesters: string[];
+} {
   const normalizedBody = body.replace(/\s+/g, ' ').trim();
+  const maxRank =
+    maxSemester && isValidBtebSemester(maxSemester)
+      ? (SEMESTER_ORDER_MAP[maxSemester] ?? 8)
+      : 8;
+
   const semesterGpas: Record<string, number | 'ref'> = {};
   const explicitRefSemesters: string[] = [];
+  const skippedFutureSemesters: string[] = [];
 
   const gpaRegex = /\bgpa([1-8])\s*:\s*(ref|\d+(?:\.\d+)?)/gi;
   let match: RegExpExecArray | null;
@@ -121,6 +145,14 @@ function parseInnerGpaAndRefBody(
     const semLabel = DIGIT_SEMESTER[match[1]];
     if (!semLabel) continue;
     const rank = SEMESTER_ORDER_MAP[semLabel] ?? 0;
+
+    if (rank > maxRank) {
+      if (!skippedFutureSemesters.includes(semLabel)) {
+        skippedFutureSemesters.push(semLabel);
+      }
+      continue;
+    }
+
     if (rank > highestSemRank) highestSemRank = rank;
 
     const valToken = match[2].toLowerCase();
@@ -138,28 +170,60 @@ function parseInnerGpaAndRefBody(
   }
 
   // Extract referred subject codes after `ref_sub:` (or similar token)
-  let referredSubjectCodes: string[] = [];
+  let rawReferredSubjectCodes: string[] = [];
   const refSubMatch = /\bref_sub\s*:\s*(.+)$/i.exec(normalizedBody);
   if (refSubMatch) {
-    referredSubjectCodes = parseReferredSubjectCodesInput(refSubMatch[1]);
+    rawReferredSubjectCodes = parseReferredSubjectCodesInput(refSubMatch[1]);
   }
 
-  // Must find at least one gpaN field or ref_sub list to treat as valid BTEB entry
-  if (Object.keys(semesterGpas).length === 0 && referredSubjectCodes.length === 0) {
-    return null;
+  // If all parsed gpaN keys were strictly beyond maxSemester, nothing is available till maxSemester
+  if (Object.keys(semesterGpas).length === 0) {
+    if (skippedFutureSemesters.length > 0 || rawReferredSubjectCodes.length === 0) {
+      return { entry: null, skippedFutureSemesters };
+    }
   }
 
-  const effectiveSemester =
+  const targetHintRank =
     targetSemesterHint && SEMESTER_ORDER_MAP[targetSemesterHint]
+      ? SEMESTER_ORDER_MAP[targetSemesterHint]
+      : 0;
+  const effectiveSemester =
+    targetHintRank > 0 && targetHintRank <= maxRank && targetSemesterHint
       ? targetSemesterHint
       : highestSemRank > 0
         ? DIGIT_SEMESTER[String(highestSemRank)]
-        : '1st';
+        : maxSemester && isValidBtebSemester(maxSemester)
+          ? maxSemester
+          : '1st';
 
+  const hasTruncatedSemesters = skippedFutureSemesters.length > 0;
+  const hasKeptSemesterKeys = Object.keys(semesterGpas).length > 0;
   const hasRefSemesters = explicitRefSemesters.length > 0;
+
+  let referredSubjectCodes = rawReferredSubjectCodes;
+  if (hasTruncatedSemesters && hasKeptSemesterKeys) {
+    if (!hasRefSemesters) {
+      // Every kept semester <= maxSemester has a passing numeric GPA (no ref up to maxSemester)
+      referredSubjectCodes = [];
+    } else if (rawReferredSubjectCodes.length > 0) {
+      const filteredCodes = resolveReferredSubjectDetails(
+        rawReferredSubjectCodes,
+        effectiveSemester,
+        subjects
+      )
+        .filter(d => d.semesterRank <= maxRank)
+        .map(d => d.code);
+      if (filteredCodes.length > 0) {
+        referredSubjectCodes = filteredCodes;
+      }
+    }
+  }
+
   const hasRefSubjects = referredSubjectCodes.length > 0;
   const isReferredOutcome =
-    containerType === 'braces' || hasRefSemesters || hasRefSubjects;
+    hasTruncatedSemesters && hasKeptSemesterKeys && !hasRefSemesters
+      ? false
+      : containerType === 'braces' || hasRefSemesters || hasRefSubjects;
 
   if (!isReferredOutcome) {
     const targetGpaVal = semesterGpas[effectiveSemester];
@@ -173,19 +237,23 @@ function parseInnerGpaAndRefBody(
             return typeof val === 'number' ? val : null;
           })();
 
-    if (resolvedGpa === null) return null;
+    if (resolvedGpa === null) return { entry: null, skippedFutureSemesters };
 
     return {
-      status: 'passed',
-      publicationSection: 'passed',
-      targetSemester: effectiveSemester,
-      gpa: resolvedGpa,
-      hasCurrentSemesterGpaWithPriorRef: false,
-      semesterGpas,
-      referredSubjectCodes: [],
-      referredSubjectsCount: 0,
-      referredSemesters: [],
-      referredSemestersCount: 0,
+      entry: {
+        status: 'passed',
+        publicationSection: 'passed',
+        targetSemester: effectiveSemester,
+        gpa: resolvedGpa,
+        hasCurrentSemesterGpaWithPriorRef: false,
+        semesterGpas,
+        referredSubjectCodes: [],
+        referredSubjectsCount: 0,
+        referredSemesters: [],
+        referredSemestersCount: 0,
+        ...(skippedFutureSemesters.length > 0 ? { skippedFutureSemesters } : {}),
+      },
+      skippedFutureSemesters,
     };
   }
 
@@ -205,39 +273,64 @@ function parseInnerGpaAndRefBody(
         : [effectiveSemester];
 
   return {
-    status: 'referred',
-    publicationSection: 'promoted_referred',
-    targetSemester: effectiveSemester,
-    gpa: resolvedGpa,
-    hasCurrentSemesterGpaWithPriorRef,
-    semesterGpas,
-    referredSubjectCodes,
-    referredSubjectsCount: referredSubjectCodes.length,
-    referredSemesters,
-    referredSemestersCount: Math.max(1, referredSemesters.length),
+    entry: {
+      status: 'referred',
+      publicationSection: 'promoted_referred',
+      targetSemester: effectiveSemester,
+      gpa: resolvedGpa,
+      hasCurrentSemesterGpaWithPriorRef,
+      semesterGpas,
+      referredSubjectCodes,
+      referredSubjectsCount: referredSubjectCodes.length,
+      referredSemesters,
+      referredSemestersCount: Math.max(1, referredSemesters.length),
+      ...(skippedFutureSemesters.length > 0 ? { skippedFutureSemesters } : {}),
+    },
+    skippedFutureSemesters,
   };
 }
 
 /**
  * Parses a full official BTEB result publication sheet (text copied from BTEB PDF)
  * containing Section 1 `ROLL (gpaN: ..., gpa1: ...)` and Section 2 `ROLL { gpaN: ref|num, ..., ref_sub: ... }`.
+ * When `maxSemester` is supplied, only semesters up to `maxSemester` are kept.
  */
 export function parseBtebResultNoticeText(
   rawText: string,
   targetSemesterOverride?: string,
-  subjects?: readonly Subject[]
+  subjects?: readonly Subject[],
+  maxSemester?: string
 ): ParsedBtebNoticeResult {
   const meta = extractBtebNoticeMetadata(rawText);
   const cleaned = stripBtebPageChrome(rawText);
-  const semesterHint = targetSemesterOverride || meta.detectedSemester;
+  const maxRank =
+    maxSemester && isValidBtebSemester(maxSemester)
+      ? (SEMESTER_ORDER_MAP[maxSemester] ?? 8)
+      : 8;
+
+  const rawHint = targetSemesterOverride || meta.detectedSemester;
+  const rawHintRank = rawHint && isValidBtebSemester(rawHint) ? (SEMESTER_ORDER_MAP[rawHint] ?? 0) : 0;
+  const semesterHint =
+    rawHintRank > maxRank && maxSemester && isValidBtebSemester(maxSemester)
+      ? maxSemester
+      : rawHint;
 
   // Match ROLL ( ... ) or ROLL { ... } — note parentheses can wrap (T)/(P)/(T,P) ONLY inside `{ ... }`,
   // whereas passed entries `(gpa5: 3.64, ...)` never contain nested parentheses!
   const entryRegex = /\b(\d{4,10})\s*(?:\(([^()]*\bgpa[1-8]\s*:[^()]*)\)|\{([^{}]*(?:\bgpa[1-8]\s*:|\bref_sub\s*:)[\s\S]*?)\})/gi;
 
   const entriesByRoll = new Map<string, ParsedBtebStudentEntry>();
+  const skippedFutureSemSet = new Set<string>();
   const warnings: string[] = [];
   let match: RegExpExecArray | null;
+
+  if (
+    meta.detectedSemester &&
+    isValidBtebSemester(meta.detectedSemester) &&
+    (SEMESTER_ORDER_MAP[meta.detectedSemester] ?? 0) > maxRank
+  ) {
+    skippedFutureSemSet.add(meta.detectedSemester);
+  }
 
   while ((match = entryRegex.exec(cleaned)) !== null) {
     const rollNumber = match[1].trim();
@@ -246,9 +339,21 @@ export function parseBtebResultNoticeText(
     const body = parenBody ?? braceBody ?? '';
     const containerType: 'parens' | 'braces' = parenBody !== undefined ? 'parens' : 'braces';
 
-    const parsed = parseInnerGpaAndRefBody(body, containerType, semesterHint, subjects);
+    const { entry: parsed, skippedFutureSemesters } = parseInnerGpaAndRefBodyWithMeta(
+      body,
+      containerType,
+      semesterHint,
+      subjects,
+      maxSemester
+    );
+    skippedFutureSemesters.forEach(s => skippedFutureSemSet.add(s));
+
     if (!parsed) {
-      warnings.push(`Skipped roll ${rollNumber}: unrecognized GPA or referred code structure.`);
+      warnings.push(
+        skippedFutureSemesters.length > 0 && maxSemester
+          ? `Skipped roll ${rollNumber}: notice only contains semester(s) beyond ${maxSemester}.`
+          : `Skipped roll ${rollNumber}: unrecognized GPA or referred code structure.`
+      );
       continue;
     }
 
@@ -279,6 +384,8 @@ export function parseBtebResultNoticeText(
     }
   }
 
+  const skippedFutureSemesters = Array.from(skippedFutureSemSet).sort(compareSemesterLabels);
+
   return {
     ...meta,
     detectedSemester: semesterHint || meta.detectedSemester,
@@ -286,6 +393,7 @@ export function parseBtebResultNoticeText(
     passedCount,
     referredCount,
     partialPassBacklogCount,
+    skippedFutureSemesters,
     warnings,
   };
 }
@@ -297,18 +405,30 @@ export function parseBtebResultNoticeText(
 export function parseSingleBtebResultSnippet(
   rawText: string,
   targetSemester: string,
-  subjects?: readonly Subject[]
+  subjects?: readonly Subject[],
+  maxSemester?: string
 ): ParsedBtebStudentEntry | null {
   const cleaned = stripBtebPageChrome(rawText).trim();
   if (!cleaned) return null;
 
-  const fullBatch = parseBtebResultNoticeText(cleaned, undefined, subjects);
+  const maxRank =
+    maxSemester && isValidBtebSemester(maxSemester)
+      ? (SEMESTER_ORDER_MAP[maxSemester] ?? 8)
+      : 8;
+  const clampedTarget =
+    isValidBtebSemester(targetSemester) && (SEMESTER_ORDER_MAP[targetSemester] ?? 99) <= maxRank
+      ? targetSemester
+      : maxSemester && isValidBtebSemester(maxSemester)
+        ? maxSemester
+        : targetSemester;
+
+  const fullBatch = parseBtebResultNoticeText(cleaned, undefined, subjects, maxSemester);
   if (fullBatch.entries.length > 0) {
     const entry = fullBatch.entries[0];
-    if (Object.keys(entry.semesterGpas).length === 0 && isValidBtebSemester(targetSemester)) {
+    if (Object.keys(entry.semesterGpas).length === 0 && isValidBtebSemester(clampedTarget)) {
       return {
         ...entry,
-        targetSemester,
+        targetSemester: clampedTarget,
       };
     }
     return entry;
@@ -320,35 +440,37 @@ export function parseSingleBtebResultSnippet(
     .trim();
   const isBraced = unwrapped.startsWith('{') || /\bref_sub\s*:/i.test(unwrapped) || /\bgpa[1-8]\s*:\s*ref\b/i.test(unwrapped);
   const inner = unwrapped.replace(/^[\(\{]/, '').replace(/[\)\}]$/, '').trim();
-  const parsedNoHint = parseInnerGpaAndRefBody(
+  const parsedNoHint = parseInnerGpaAndRefBodyWithMeta(
     inner,
     isBraced ? 'braces' : 'parens',
     undefined,
-    subjects
-  );
+    subjects,
+    maxSemester
+  ).entry;
   if (!parsedNoHint) return null;
 
   const effectiveTarget =
     Object.keys(parsedNoHint.semesterGpas).length > 0
       ? parsedNoHint.targetSemester
-      : isValidBtebSemester(targetSemester)
-        ? targetSemester
+      : isValidBtebSemester(clampedTarget)
+        ? clampedTarget
         : parsedNoHint.targetSemester;
 
-  const parsed =
+  const parsedResult =
     effectiveTarget === parsedNoHint.targetSemester
       ? parsedNoHint
-      : parseInnerGpaAndRefBody(
+      : parseInnerGpaAndRefBodyWithMeta(
           inner,
           isBraced ? 'braces' : 'parens',
           effectiveTarget,
-          subjects
-        );
-  if (!parsed) return null;
+          subjects,
+          maxSemester
+        ).entry;
+  if (!parsedResult) return null;
 
   return {
     rollNumber: '',
-    ...parsed,
+    ...parsedResult,
     rawSnippet: cleaned.replace(/\s+/g, ' ').trim(),
   };
 }
@@ -369,7 +491,8 @@ function sliceSemesterGpasUpToRank(
 
 /**
  * Expands a parsed BTEB notice entry (`gpa1..gpaN` + `ref_sub`) into validated
- * per-semester `SemesterResultDraftInput` payloads for every available semester present.
+ * per-semester `SemesterResultDraftInput` payloads for every available semester present,
+ * capped at `maxSemester` when specified.
  */
 export function expandBtebEntryToSemesterDrafts(params: {
   studentId: string;
@@ -377,9 +500,10 @@ export function expandBtebEntryToSemesterDrafts(params: {
   entry: ParsedBtebStudentEntry;
   academicYear?: string;
   examSession?: string;
+  maxSemester?: string;
   subjects?: readonly Subject[];
 }): SemesterResultDraftInput[] {
-  const { studentId, classId, entry, academicYear, examSession, subjects } = params;
+  const { studentId, classId, entry, academicYear, examSession, maxSemester, subjects } = params;
   const sessionTrimmed = examSession?.trim();
   const sharedMeta = {
     studentId,
@@ -388,22 +512,35 @@ export function expandBtebEntryToSemesterDrafts(params: {
     ...(sessionTrimmed ? { examSession: sessionTrimmed } : {}),
   };
 
+  const maxRank =
+    maxSemester && isValidBtebSemester(maxSemester)
+      ? (SEMESTER_ORDER_MAP[maxSemester] ?? 8)
+      : 8;
+
   const semesterSet = new Set<string>();
   for (const semKey of Object.keys(entry.semesterGpas)) {
-    if (isValidBtebSemester(semKey)) {
+    if (isValidBtebSemester(semKey) && (SEMESTER_ORDER_MAP[semKey] ?? 99) <= maxRank) {
       semesterSet.add(semKey);
     }
   }
-  if (isValidBtebSemester(entry.targetSemester)) {
+  if (
+    isValidBtebSemester(entry.targetSemester) &&
+    (SEMESTER_ORDER_MAP[entry.targetSemester] ?? 99) <= maxRank
+  ) {
     semesterSet.add(entry.targetSemester);
   }
 
   const orderedSemesters = Array.from(semesterSet).sort(compareSemesterLabels);
   if (orderedSemesters.length === 0) return [];
 
+  const cappedTargetSemester =
+    (SEMESTER_ORDER_MAP[entry.targetSemester] ?? 99) <= maxRank
+      ? entry.targetSemester
+      : orderedSemesters[orderedSemesters.length - 1];
+
   const resolvedDetails = resolveReferredSubjectDetails(
     entry.referredSubjectCodes,
-    entry.targetSemester,
+    cappedTargetSemester,
     subjects
   );
 
@@ -413,7 +550,7 @@ export function expandBtebEntryToSemesterDrafts(params: {
     const semRank = SEMESTER_ORDER_MAP[sem] ?? 99;
     const slicedGpas = sliceSemesterGpasUpToRank(entry.semesterGpas, semRank);
 
-    if (sem === entry.targetSemester) {
+    if (sem === entry.targetSemester && semRank <= maxRank) {
       if (entry.status === 'referred' && entry.referredSubjectCodes.length === 0) {
         continue;
       }
@@ -525,10 +662,11 @@ export function matchBtebNoticeToBatchStudents(params: {
   students: readonly Student[];
   classId: string;
   targetSemester: string;
+  maxSemester?: string;
   subjects?: readonly Subject[];
 }): BtebBatchMatchReport {
-  const { noticeText, students, classId, targetSemester, subjects } = params;
-  const parsedNotice = parseBtebResultNoticeText(noticeText, targetSemester, subjects);
+  const { noticeText, students, classId, targetSemester, maxSemester, subjects } = params;
+  const parsedNotice = parseBtebResultNoticeText(noticeText, targetSemester, subjects, maxSemester);
   const effectiveSemester = parsedNotice.detectedSemester || targetSemester;
 
   const activeStudents = [...students]

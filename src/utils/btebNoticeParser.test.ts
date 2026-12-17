@@ -4,6 +4,7 @@ import {
   expandBtebEntryToSemesterDrafts,
   extractBtebNoticeMetadata,
   formatSemesterGpaSummaryStrip,
+  getLatestCompletedExamSemester,
   matchBtebNoticeToBatchStudents,
   parseBtebResultNoticeText,
   parseSingleBtebResultSnippet,
@@ -316,3 +317,77 @@ test('expandBtebEntryToSemesterDrafts fills all available semesters and passes s
     }
   }
 });
+
+test('getLatestCompletedExamSemester maps current batch semester to previous completed board exam semester', () => {
+  assert.equal(getLatestCompletedExamSemester('1st'), '1st');
+  assert.equal(getLatestCompletedExamSemester('2nd'), '1st');
+  assert.equal(getLatestCompletedExamSemester('3rd'), '2nd');
+  assert.equal(getLatestCompletedExamSemester('4th'), '3rd');
+  assert.equal(getLatestCompletedExamSemester('5th'), '4th');
+  assert.equal(getLatestCompletedExamSemester('6th'), '5th');
+  assert.equal(getLatestCompletedExamSemester('7th'), '6th');
+  assert.equal(getLatestCompletedExamSemester('8th'), '7th');
+  assert.equal(getLatestCompletedExamSemester(undefined), '1st');
+});
+
+test('maxSemester caps notice and quick-paste import till last completed semester (e.g. 3rd for 4th sem batch)', () => {
+  const noticeWithExtra = `
+1 It is to be notified all concerned that roll numbers who have passed in all subjects in the 5th Semester (2022 Regulation) Examination are listed below.
+862564 (gpa5: 3.64, gpa4: 3.77, gpa3: 4.00, gpa2: 3.98, gpa1: 3.69)
+2 It is to be notified all concerned that the following roll numbers have been promoted.
+862722 { gpa5: ref, gpa4: 3.55, gpa3: 3.17, gpa2: 2.99, gpa1: 3.24, ref_sub: 28567(T) }
+766756 { gpa5: 2.28, gpa4: ref, gpa3: ref, gpa2: 2.75, gpa1: 2.97, ref_sub: 26431(T), 26442(T), 26445(T) }
+`;
+
+  const maxSem = getLatestCompletedExamSemester('4th');
+  assert.equal(maxSem, '3rd');
+
+  const parsed = parseBtebResultNoticeText(noticeWithExtra, maxSem, undefined, maxSem);
+  assert.equal(parsed.detectedSemester, '3rd');
+  assert.deepEqual(parsed.skippedFutureSemesters, ['4th', '5th']);
+
+  const byRoll = new Map(parsed.entries.map(e => [e.rollNumber, e]));
+
+  // Passed student capped to 1st..3rd
+  const p862564 = byRoll.get('862564')!;
+  assert.equal(p862564.targetSemester, '3rd');
+  assert.equal(p862564.status, 'passed');
+  assert.equal(p862564.gpa, 4.0);
+  assert.deepEqual(p862564.semesterGpas, { '1st': 3.69, '2nd': 3.98, '3rd': 4.0 });
+
+  const drafts862564 = expandBtebEntryToSemesterDrafts({
+    studentId: 'stu-1',
+    classId: 'cls-4',
+    entry: p862564,
+    maxSemester: maxSem,
+  });
+  assert.deepEqual(
+    drafts862564.map(d => d.semester),
+    ['1st', '2nd', '3rd']
+  );
+
+  // Student whose only ref was in 5th sem (28567) is passed for 1st..3rd when capped at 3rd
+  const r862722 = byRoll.get('862722')!;
+  assert.equal(r862722.status, 'passed');
+  assert.equal(r862722.gpa, 3.17);
+  assert.deepEqual(r862722.referredSubjectCodes, []);
+
+  // Student with 3rd sem ref remains referred at 3rd without 4th/5th codes leaking in
+  const r766756 = byRoll.get('766756')!;
+  assert.equal(r766756.status, 'referred');
+  assert.deepEqual(r766756.referredSemesters, ['3rd']);
+  assert.deepEqual(r766756.referredSubjectCodes, ['26431(T)']);
+
+  // Single quick-paste snippet also respects maxSemester='3rd'
+  const quick = parseSingleBtebResultSnippet(
+    '862564 (gpa5: 3.64, gpa4: 3.77, gpa3: 4.00, gpa2: 3.98, gpa1: 3.69)',
+    '3rd',
+    undefined,
+    '3rd'
+  );
+  assert.ok(quick);
+  assert.equal(quick.targetSemester, '3rd');
+  assert.equal(quick.gpa, 4.0);
+  assert.deepEqual(Object.keys(quick.semesterGpas).sort(), ['1st', '2nd', '3rd']);
+});
+

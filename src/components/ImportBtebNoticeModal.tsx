@@ -7,11 +7,13 @@ import {
 import {
   BTEB_SEMESTERS,
   compareSemesterLabels,
+  SEMESTER_ORDER_MAP,
   SemesterResultDraftInput,
 } from '../utils/semesterResultLogic';
 import {
   expandBtebEntryToSemesterDrafts,
   formatSemesterGpaSummaryStrip,
+  getLatestCompletedExamSemester,
   matchBtebNoticeToBatchStudents,
 } from '../utils/btebNoticeParser';
 import {
@@ -43,8 +45,22 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
   subjects,
   onImportAndSave,
 }) => {
+  const maxAllowedSemester = useMemo(
+    () => getLatestCompletedExamSemester(classGroup.semester),
+    [classGroup.semester]
+  );
+  const maxAllowedRank = SEMESTER_ORDER_MAP[maxAllowedSemester] ?? 1;
+  const batchSemRank = SEMESTER_ORDER_MAP[classGroup.semester] ?? 1;
+
+  const clampSemesterToCompleted = (candidate: string): string => {
+    const rank = SEMESTER_ORDER_MAP[candidate] ?? 99;
+    return rank <= maxAllowedRank ? candidate : maxAllowedSemester;
+  };
+
   const [noticeText, setNoticeText] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState(defaultSemester);
+  const [selectedSemester, setSelectedSemester] = useState(() =>
+    clampSemesterToCompleted(defaultSemester)
+  );
   const [examSessionOverride, setExamSessionOverride] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -52,10 +68,10 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedSemester(defaultSemester);
+      setSelectedSemester(clampSemesterToCompleted(defaultSemester));
       setErrorMessage(null);
     }
-  }, [isOpen, defaultSemester]);
+  }, [isOpen, defaultSemester, maxAllowedSemester]);
 
   const matchReport = useMemo(() => {
     if (!noticeText.trim()) return null;
@@ -64,6 +80,7 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
       students,
       classId: classGroup.id,
       targetSemester: selectedSemester,
+      maxSemester: selectedSemester,
       subjects,
     });
   }, [noticeText, students, classGroup.id, selectedSemester, subjects]);
@@ -79,10 +96,11 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
         entry,
         academicYear: classGroup.academicYear,
         ...(finalExamSession ? { examSession: finalExamSession } : {}),
+        maxSemester: selectedSemester,
         subjects,
       })
     );
-  }, [matchReport, examSessionOverride, classGroup.academicYear, subjects]);
+  }, [matchReport, examSessionOverride, classGroup.academicYear, selectedSemester, subjects]);
 
   const filledSemestersSummary = useMemo(() => {
     if (expandedDrafts.length === 0) return '';
@@ -93,17 +111,26 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
     return `${uniqueSems[0]}–${uniqueSems[uniqueSems.length - 1]}`;
   }, [expandedDrafts]);
 
-  // Sync detected semester/session from pasted BTEB header automatically
+  // Sync detected semester/session from pasted BTEB header automatically, capped to last completed exam
   useEffect(() => {
     const detectedSem = matchReport?.parsedNotice.detectedSemester;
     if (detectedSem && BTEB_SEMESTERS.includes(detectedSem as any)) {
-      setSelectedSemester(detectedSem);
+      const clamped =
+        (SEMESTER_ORDER_MAP[detectedSem] ?? 99) <= maxAllowedRank
+          ? detectedSem
+          : maxAllowedSemester;
+      setSelectedSemester(clamped);
     }
     const detectedSess = matchReport?.parsedNotice.detectedExamSession;
     if (detectedSess && !examSessionOverride) {
       setExamSessionOverride(detectedSess);
     }
-  }, [matchReport?.parsedNotice.detectedSemester, matchReport?.parsedNotice.detectedExamSession]);
+  }, [
+    matchReport?.parsedNotice.detectedSemester,
+    matchReport?.parsedNotice.detectedExamSession,
+    maxAllowedRank,
+    maxAllowedSemester,
+  ]);
 
   if (!isOpen) return null;
 
@@ -280,14 +307,26 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
             <select
               id="bteb-import-semester"
               value={selectedSemester}
-              onChange={e => setSelectedSemester(e.target.value)}
+              onChange={e => setSelectedSemester(clampSemesterToCompleted(e.target.value))}
               className="w-full h-9 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
             >
-              {BTEB_SEMESTERS.map(sem => (
-                <option key={sem} value={sem}>
-                  {sem} Semester
-                </option>
-              ))}
+              {BTEB_SEMESTERS.map(sem => {
+                const rank = SEMESTER_ORDER_MAP[sem] ?? 99;
+                const isUpcoming = rank > maxAllowedRank;
+                const isLastCompleted = sem === maxAllowedSemester && batchSemRank > 1;
+                const suffix = isLastCompleted
+                  ? ' (Last Completed Exam)'
+                  : sem === classGroup.semester && isUpcoming
+                    ? ' (Current batch — no exam yet)'
+                    : isUpcoming
+                      ? ' (Upcoming)'
+                      : '';
+                return (
+                  <option key={sem} value={sem} disabled={isUpcoming}>
+                    {sem} Semester{suffix}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -334,6 +373,13 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
               <span>Load Sample</span>
             </button>
           </div>
+          <p className="sm:col-span-3 text-[11px] text-slate-600 pt-1 border-t border-slate-200/80">
+            Batch <strong className="text-slate-800">{classGroup.name}</strong>: results can be imported till{' '}
+            <strong className="text-emerald-700">{maxAllowedSemester} Semester</strong>
+            {batchSemRank > 1
+              ? ` (last completed board exam before ${classGroup.semester} Semester).`
+              : ' (current 1st semester batch).'}
+          </p>
         </div>
 
         {/* Paste Textarea */}
@@ -396,6 +442,20 @@ export const ImportBtebNoticeModal: React.FC<ImportBtebNoticeModalProps> = ({
                 Detected Header: <span className="font-semibold text-slate-700">{matchReport.parsedNotice.detectedInstitute}</span>
                 {matchReport.parsedNotice.detectedRegulation ? ` · ${matchReport.parsedNotice.detectedRegulation}` : ''}
               </p>
+            )}
+
+            {matchReport.parsedNotice.skippedFutureSemesters.length > 0 && (
+              <div
+                role="status"
+                className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Skipped future semester data ({matchReport.parsedNotice.skippedFutureSemesters.join(', ')}) — for{' '}
+                  <strong className="font-semibold">{classGroup.name}</strong>, results are imported till{' '}
+                  <strong className="font-semibold">{selectedSemester} Semester</strong>.
+                </span>
+              </div>
             )}
 
             {matchReport.matched.length > 0 ? (

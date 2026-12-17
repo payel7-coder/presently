@@ -28,6 +28,7 @@ import {
 import {
   expandBtebEntryToSemesterDrafts,
   formatSemesterGpaSummaryStrip,
+  getLatestCompletedExamSemester,
   ParsedBtebStudentEntry,
   parseSingleBtebResultSnippet,
 } from '../utils/btebNoticeParser';
@@ -108,15 +109,24 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
     [visibleClasses, selectedClassId]
   );
 
-  const [targetSemester, setTargetSemester] = useState<string>(
-    () => selectedClass?.semester || '1st'
+  const latestCompletedExamSemester = useMemo(
+    () => getLatestCompletedExamSemester(selectedClass?.semester),
+    [selectedClass?.semester]
+  );
+  const maxCompletedExamRank = useMemo(
+    () => SEMESTER_ORDER_MAP[latestCompletedExamSemester] ?? 1,
+    [latestCompletedExamSemester]
+  );
+
+  const [targetSemester, setTargetSemester] = useState<string>(() =>
+    getLatestCompletedExamSemester(selectedClass?.semester)
   );
 
   useEffect(() => {
     if (selectedClass?.semester) {
-      setTargetSemester(selectedClass.semester);
+      setTargetSemester(latestCompletedExamSemester);
     }
-  }, [selectedClass?.id, selectedClass?.semester]);
+  }, [selectedClass?.id, selectedClass?.semester, latestCompletedExamSemester]);
 
   const batchStudents: Student[] = useMemo(() => {
     if (!selectedClass) return [];
@@ -462,7 +472,12 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
     const rawSnippet = snippetOverride !== undefined ? snippetOverride : btebSnippetInput;
     setFormError(null);
     setFormNotice(null);
-    const parsed = parseSingleBtebResultSnippet(rawSnippet, editorSemester, subjects);
+    const parsed = parseSingleBtebResultSnippet(
+      rawSnippet,
+      editorSemester,
+      subjects,
+      latestCompletedExamSemester
+    );
     if (!parsed) {
       setFormError(
         'Could not parse BTEB result snippet. Paste formats like "(gpa5: 3.64, ...)" or "{ gpa5: ref, gpa4: 3.25, ..., ref_sub: 26853(T) }".'
@@ -476,6 +491,7 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
       entry: parsed,
       academicYear: selectedClass?.academicYear,
       examSession: draftExamSession.trim() || undefined,
+      maxSemester: latestCompletedExamSemester,
       subjects,
     });
 
@@ -520,13 +536,18 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
           ? `${savedSemesters[0]}–${savedSemesters[savedSemesters.length - 1]}`
           : savedSemesters[0] || parsed.targetSemester;
 
+      const skippedNote =
+        parsed.skippedFutureSemesters && parsed.skippedFutureSemesters.length > 0
+          ? ` Skipped future ${parsed.skippedFutureSemesters.join(', ')} beyond ${latestCompletedExamSemester} Sem.`
+          : '';
+
       if (missingTargetCodes) {
         setFormNotice(
-          `Filled ${saved.length} passed semester result(s) (${savedSemesters.join(', ')}) for ${activeStudent.name}. Enter ref_sub codes for ${parsed.targetSemester} Semester and save.`
+          `Filled ${saved.length} passed semester result(s) (${savedSemesters.join(', ')}) for ${activeStudent.name}. Enter ref_sub codes for ${parsed.targetSemester} Semester and save.${skippedNote}`
         );
       } else {
         setFormNotice(
-          `Filled and saved ${saved.length} semester result(s) (${semSummary}) for ${activeStudent.name}.`
+          `Filled and saved ${saved.length} semester result(s) (${semSummary}) for ${activeStudent.name}.${skippedNote}`
         );
       }
     } catch (err: any) {
@@ -881,7 +902,9 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
                         : typeof semRec.gpa === 'number' && Number.isFinite(semRec.gpa)
                           ? `${semRec.gpa.toFixed(2)} + Ref`
                           : `Ref (${semRec.referredSubjectsCount})`
-                      : 'Pending'}
+                      : (SEMESTER_ORDER_MAP[sem] ?? 99) > maxCompletedExamRank
+                        ? 'Upcoming'
+                        : 'Pending'}
                   </p>
                 </button>
               );
@@ -935,7 +958,7 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
                 Quick-Paste Official BTEB Sheet Entry
               </label>
               <span className="text-[10px] text-slate-500">
-                Auto-fills all available semesters
+                Imports till {latestCompletedExamSemester} Sem
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -949,7 +972,12 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
                 onPaste={e => {
                   const pasted = e.clipboardData?.getData('text') || '';
                   if (!pasted.trim()) return;
-                  const candidate = parseSingleBtebResultSnippet(pasted, editorSemester, subjects);
+                  const candidate = parseSingleBtebResultSnippet(
+                    pasted,
+                    editorSemester,
+                    subjects,
+                    latestCompletedExamSemester
+                  );
                   if (candidate) {
                     e.preventDefault();
                     void handleApplyBtebSnippet(pasted);
@@ -1651,11 +1679,16 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
               onChange={e => setTargetSemester(e.target.value)}
               className="h-9 px-3 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
             >
-              {BTEB_SEMESTERS.map(sem => (
-                <option key={sem} value={sem}>
-                  {sem} Semester Result
-                </option>
-              ))}
+              {BTEB_SEMESTERS.map(sem => {
+                const isLastExam =
+                  sem === latestCompletedExamSemester &&
+                  (SEMESTER_ORDER_MAP[selectedClass?.semester || ''] ?? 1) > 1;
+                return (
+                  <option key={sem} value={sem}>
+                    {sem} Semester Result{isLastExam ? ' (Last Exam)' : ''}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -1881,7 +1914,11 @@ export const SemesterResultManager: React.FC<SemesterResultManagerProps> = ({
           isOpen={isBtebNoticeModalOpen}
           onClose={() => setIsBtebNoticeModalOpen(false)}
           classGroup={selectedClass}
-          defaultSemester={targetSemester}
+          defaultSemester={
+            (SEMESTER_ORDER_MAP[targetSemester] ?? 99) <= maxCompletedExamRank
+              ? targetSemester
+              : latestCompletedExamSemester
+          }
           students={batchStudents}
           subjects={subjects}
           onImportAndSave={async inputs => {

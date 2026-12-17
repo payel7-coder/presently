@@ -177,6 +177,32 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
       admissionYear: '2026',
       status: 'active',
     },
+    {
+      id: 'preview-stu-4th-1',
+      name: 'Tanvir Ahmed',
+      email: 'tanvir.862564@mist.edu.bd',
+      gender: 'Male',
+      rollNumber: '862564',
+      registrationNumber: '1502210041',
+      classId: 'class-cst-4',
+      semester: '4th',
+      session: '2024-2025',
+      admissionYear: '2024',
+      status: 'active',
+    },
+    {
+      id: 'preview-stu-4th-2',
+      name: 'Shakib Hasan',
+      email: 'shakib.666843@mist.edu.bd',
+      gender: 'Male',
+      rollNumber: '666843',
+      registrationNumber: '1502210042',
+      classId: 'class-cst-4',
+      semester: '4th',
+      session: '2024-2025',
+      admissionYear: '2024',
+      status: 'active',
+    },
   ];
 
   const sessions: AttendanceSession[] = [
