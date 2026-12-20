@@ -234,4 +234,15 @@ test('public AuthScreen and README do not expose demo credentials or hardcoded p
   assert.equal(authScreenText.includes('Polytechnic@2022'), false);
 });
 
-
+test('firestore.rules validates project assignment options, bounded projectGroups, and optional evaluation groupId', () => {
+  assert.match(rulesText, /function isValidProjectGroupsList\(data\)/);
+  assert.match(rulesText, /data\.projectGroups\.size\(\) <= 40/);
+  assert.match(rulesText, /isScopedStringList\(data\.projectGroups\[0\], 'memberStudentIds', 60, 128\)/);
+  assert.match(rulesText, /isOptStr\(data\.projectGroups\[0\], 'projectTitle', 160\)/);
+  assert.match(rulesText, /'taskType', 'projectMode', 'markingMode', 'projectGroups'/);
+  assert.match(
+    rulesText,
+    /data\.markingMode != 'group' \|\| \('taskType' in data && data\.taskType == 'project' && 'projectMode' in data && data\.projectMode == 'group'\)/
+  );
+  assert.match(rulesText, /\(!\('groupId' in data\) \|\| data\.groupId == null \|\| isValidId\(data\.groupId\)\)/);
+});

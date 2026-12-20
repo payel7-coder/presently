@@ -320,6 +320,37 @@ export function createDevPreviewDataset(role: DevPreviewRole): DevPreviewDataset
       maxMarks: 20,
       createdAt: `${yesterday}T10:00:00.000Z`,
     },
+    {
+      id: 'preview-cw-25911-proj1',
+      title: 'Applied Matrix Calculator Project',
+      description: 'Build and present a matrix solver handling 3x3 determinants and inverse systems.',
+      subjectId: 'bteb-25911',
+      classId: 'class-cst-1',
+      part: 'practical',
+      scopeKey: 'bteb-25911__class-cst-1__practical',
+      teacherId: teacherUser.id,
+      assignedDate: yesterday,
+      dueDate: today,
+      maxMarks: 50,
+      taskType: 'project',
+      projectMode: 'group',
+      markingMode: 'group',
+      projectGroups: [
+        {
+          id: 'grp-1',
+          name: 'Group 1',
+          projectTitle: 'Matrix Inverse Solver CLI',
+          memberStudentIds: ['preview-stu-1', 'preview-stu-2'],
+        },
+        {
+          id: 'grp-2',
+          name: 'Group 2',
+          projectTitle: 'Determinant Visualizer Web App',
+          memberStudentIds: ['preview-stu-3', 'preview-stu-4'],
+        },
+      ],
+      createdAt: `${yesterday}T11:00:00.000Z`,
+    },
   ];
 
   const studentEvaluations: StudentAssignmentEvaluation[] = [

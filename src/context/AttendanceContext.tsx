@@ -16,6 +16,7 @@ import {
   ContinuousAssessmentComponentsMap,
   ContinuousAssessmentConfig,
   CourseworkAssignment,
+  CourseworkTaskType,
   FormFillupFeeConfig,
   FormFillupPaymentStatus,
   FormFillupResponsibility,
@@ -23,6 +24,9 @@ import {
   FormFillupStudentRecord,
   MidExamAttendanceStatus,
   MidExamConfig,
+  ProjectGroup,
+  ProjectMarkingMode,
+  ProjectMode,
   Student,
   StudentAssignmentEvaluation,
   StudentClassTestMark,
@@ -58,6 +62,7 @@ import {
   buildSingleRecordUpdatePlan,
 } from '../utils/attendanceLogic';
 import {
+  sanitizeProjectGroups,
   validateCourseworkInput,
   validateEvaluationScore,
 } from '../utils/courseworkLogic';
@@ -275,7 +280,25 @@ interface AttendanceContextType {
     assignedDate: string;
     dueDate: string;
     maxMarks: number;
+    taskType?: CourseworkTaskType;
+    projectMode?: ProjectMode;
+    markingMode?: ProjectMarkingMode;
+    projectGroups?: ProjectGroup[];
   }) => Promise<CourseworkAssignment>;
+  updateCourseworkAssignment: (
+    courseworkId: string,
+    updates: {
+      title?: string;
+      description?: string;
+      assignedDate?: string;
+      dueDate?: string;
+      maxMarks?: number;
+      taskType?: CourseworkTaskType;
+      projectMode?: ProjectMode;
+      markingMode?: ProjectMarkingMode;
+      projectGroups?: ProjectGroup[];
+    }
+  ) => Promise<CourseworkAssignment>;
   deleteCourseworkAssignment: (courseworkId: string) => Promise<void>;
   saveStudentEvaluations: (
     courseworkId: string,
@@ -284,6 +307,7 @@ interface AttendanceContextType {
       status: AssignmentSubmissionStatus;
       marksObtained?: number | null;
       feedback?: string;
+      groupId?: string | null;
     }>
   ) => Promise<void>;
 
@@ -3058,6 +3082,10 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     assignedDate: string;
     dueDate: string;
     maxMarks: number;
+    taskType?: CourseworkTaskType;
+    projectMode?: ProjectMode;
+    markingMode?: ProjectMarkingMode;
+    projectGroups?: ProjectGroup[];
   }): Promise<CourseworkAssignment> => {
     if (!currentUser) {
       throw new Error('Authentication required to create coursework assignments.');
@@ -3076,7 +3104,33 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }
 
-    const validation = validateCourseworkInput(input);
+    const resolvedTaskType: CourseworkTaskType = input.taskType === 'project' ? 'project' : 'assignment';
+    const resolvedProjectMode: ProjectMode | undefined =
+      resolvedTaskType === 'project'
+        ? input.projectMode === 'group'
+          ? 'group'
+          : 'individual'
+        : undefined;
+    const resolvedMarkingMode: ProjectMarkingMode | undefined =
+      resolvedTaskType === 'project'
+        ? resolvedProjectMode === 'group'
+          ? input.markingMode === 'individual'
+            ? 'individual'
+            : 'group'
+          : 'individual'
+        : undefined;
+    const cleanedGroups =
+      resolvedTaskType === 'project' && resolvedProjectMode === 'group' && input.projectGroups
+        ? sanitizeProjectGroups(input.projectGroups)
+        : undefined;
+
+    const validation = validateCourseworkInput({
+      ...input,
+      taskType: resolvedTaskType,
+      projectMode: resolvedProjectMode,
+      markingMode: resolvedMarkingMode,
+      projectGroups: cleanedGroups,
+    });
     if (!validation.valid) {
       throw new Error(validation.error || 'Invalid coursework assignment details.');
     }
@@ -3093,6 +3147,14 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       assignedDate: input.assignedDate,
       dueDate: input.dueDate,
       maxMarks: Number(input.maxMarks),
+      ...(resolvedTaskType === 'project'
+        ? {
+            taskType: 'project' as const,
+            projectMode: resolvedProjectMode,
+            markingMode: resolvedMarkingMode,
+            ...(resolvedProjectMode === 'group' ? { projectGroups: cleanedGroups || [] } : {}),
+          }
+        : { taskType: 'assignment' as const }),
       createdAt: new Date().toISOString(),
     };
 
@@ -3108,11 +3170,15 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const subj = subjects.find(s => s.id === newCoursework.subjectId);
     const cls = classes.find(c => c.id === newCoursework.classId);
+    const kindLabel =
+      resolvedTaskType === 'project'
+        ? `${resolvedProjectMode} project (${resolvedMarkingMode} marking)`
+        : 'assignment';
     await recordAuditLog({
       action: 'coursework.assignment_created',
       category: 'coursework',
       severity: 'info',
-      summary: `Created assignment "${newCoursework.title}" for ${subj?.code || newCoursework.subjectId} (${newCoursework.part}, max ${newCoursework.maxMarks})`,
+      summary: `Created ${kindLabel} "${newCoursework.title}" for ${subj?.code || newCoursework.subjectId} (${newCoursework.part}, max ${newCoursework.maxMarks})`,
       targetType: 'coursework',
       targetId: newCoursework.id,
       targetLabel: newCoursework.title,
@@ -3121,10 +3187,154 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       part: newCoursework.part,
       classId: newCoursework.classId,
       semester: cls?.semester || subj?.semester,
-      metadata: { dueDate: newCoursework.dueDate, maxMarks: newCoursework.maxMarks },
+      metadata: {
+        dueDate: newCoursework.dueDate,
+        maxMarks: newCoursework.maxMarks,
+        taskType: resolvedTaskType,
+        ...(resolvedProjectMode ? { projectMode: resolvedProjectMode } : {}),
+        ...(resolvedMarkingMode ? { markingMode: resolvedMarkingMode } : {}),
+        ...(cleanedGroups ? { groupCount: cleanedGroups.length } : {}),
+      },
     });
 
     return newCoursework;
+  };
+
+  const updateCourseworkAssignment = async (
+    courseworkId: string,
+    updates: {
+      title?: string;
+      description?: string;
+      assignedDate?: string;
+      dueDate?: string;
+      maxMarks?: number;
+      taskType?: CourseworkTaskType;
+      projectMode?: ProjectMode;
+      markingMode?: ProjectMarkingMode;
+      projectGroups?: ProjectGroup[];
+    }
+  ): Promise<CourseworkAssignment> => {
+    if (!currentUser) {
+      throw new Error('Authentication required to update coursework assignments.');
+    }
+
+    const existing = courseworkAssignments.find(cw => cw.id === courseworkId);
+    if (!existing) {
+      throw new Error('Selected assignment or project no longer exists.');
+    }
+
+    if (!isAdmin) {
+      const hasAssignment = assignments.some(
+        a =>
+          a.teacherId === currentUser.id &&
+          a.subjectId === existing.subjectId &&
+          a.classId === existing.classId &&
+          (a.part || 'theory') === existing.part
+      );
+      if (!hasAssignment || existing.teacherId !== currentUser.id) {
+        throw new Error('Access Denied: Only the creator teacher or admin can update this task.');
+      }
+    }
+
+    const nextTaskType: CourseworkTaskType =
+      updates.taskType !== undefined ? updates.taskType : existing.taskType || 'assignment';
+    const nextProjectMode: ProjectMode | undefined =
+      nextTaskType === 'project'
+        ? (updates.projectMode !== undefined ? updates.projectMode : existing.projectMode) === 'group'
+          ? 'group'
+          : 'individual'
+        : undefined;
+    const nextMarkingMode: ProjectMarkingMode | undefined =
+      nextTaskType === 'project'
+        ? nextProjectMode === 'group'
+          ? (updates.markingMode !== undefined ? updates.markingMode : existing.markingMode) === 'individual'
+            ? 'individual'
+            : 'group'
+          : 'individual'
+        : undefined;
+    const nextGroups =
+      nextTaskType === 'project' && nextProjectMode === 'group'
+        ? sanitizeProjectGroups(
+            updates.projectGroups !== undefined ? updates.projectGroups : existing.projectGroups || []
+          )
+        : undefined;
+
+    const mergedValidation = validateCourseworkInput({
+      title: updates.title !== undefined ? updates.title : existing.title,
+      subjectId: existing.subjectId,
+      classId: existing.classId,
+      part: existing.part,
+      assignedDate: updates.assignedDate !== undefined ? updates.assignedDate : existing.assignedDate,
+      dueDate: updates.dueDate !== undefined ? updates.dueDate : existing.dueDate,
+      maxMarks: updates.maxMarks !== undefined ? Number(updates.maxMarks) : existing.maxMarks,
+      taskType: nextTaskType,
+      projectMode: nextProjectMode,
+      markingMode: nextMarkingMode,
+      projectGroups: nextGroups,
+    });
+    if (!mergedValidation.valid) {
+      throw new Error(mergedValidation.error || 'Invalid coursework update.');
+    }
+
+    const nextDescription =
+      updates.description !== undefined ? updates.description.trim() : existing.description?.trim();
+    const updated: CourseworkAssignment = {
+      id: existing.id,
+      title: (updates.title !== undefined ? updates.title : existing.title).trim(),
+      ...(nextDescription ? { description: nextDescription } : {}),
+      subjectId: existing.subjectId,
+      classId: existing.classId,
+      part: existing.part,
+      scopeKey: existing.scopeKey || buildPartScopeKey(existing.subjectId, existing.classId, existing.part),
+      teacherId: existing.teacherId,
+      assignedDate: updates.assignedDate !== undefined ? updates.assignedDate : existing.assignedDate,
+      dueDate: updates.dueDate !== undefined ? updates.dueDate : existing.dueDate,
+      maxMarks: updates.maxMarks !== undefined ? Number(updates.maxMarks) : existing.maxMarks,
+      ...(nextTaskType === 'project'
+        ? {
+            taskType: 'project' as const,
+            projectMode: nextProjectMode,
+            markingMode: nextMarkingMode,
+            ...(nextProjectMode === 'group' ? { projectGroups: nextGroups || [] } : {}),
+          }
+        : { taskType: 'assignment' as const }),
+      createdAt: existing.createdAt,
+    };
+
+    setCourseworkAssignments(prev => prev.map(cw => (cw.id === courseworkId ? updated : cw)));
+
+    try {
+      const cleanDoc: Record<string, unknown> = { ...updated };
+      Object.keys(cleanDoc).forEach(k => cleanDoc[k] === undefined && delete cleanDoc[k]);
+      await setDoc(doc(db, 'courseworkAssignments', courseworkId), cleanDoc);
+    } catch (e) {
+      console.warn('Firestore updateCourseworkAssignment sync:', e);
+    }
+
+    const subj = subjects.find(s => s.id === updated.subjectId);
+    const cls = classes.find(c => c.id === updated.classId);
+    await recordAuditLog({
+      action: 'coursework.assignment_updated',
+      category: 'coursework',
+      severity: 'info',
+      summary: `Updated "${updated.title}" (${nextTaskType}${nextProjectMode ? ` · ${nextProjectMode}` : ''}${nextMarkingMode ? ` · ${nextMarkingMode} marking` : ''})`,
+      targetType: 'coursework',
+      targetId: updated.id,
+      targetLabel: updated.title,
+      subjectId: updated.subjectId,
+      subjectCode: subj?.code,
+      part: updated.part,
+      classId: updated.classId,
+      semester: cls?.semester || subj?.semester,
+      metadata: {
+        taskType: nextTaskType,
+        ...(nextProjectMode ? { projectMode: nextProjectMode } : {}),
+        ...(nextMarkingMode ? { markingMode: nextMarkingMode } : {}),
+        ...(nextGroups ? { groupCount: nextGroups.length } : {}),
+      },
+    });
+
+    return updated;
   };
 
   const deleteCourseworkAssignment = async (courseworkId: string): Promise<void> => {
@@ -3189,6 +3399,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       status: AssignmentSubmissionStatus;
       marksObtained?: number | null;
       feedback?: string;
+      groupId?: string | null;
     }>
   ): Promise<void> => {
     if (!currentUser) {
@@ -3249,6 +3460,11 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         evaluatedBy: currentUser.email || currentUser.name,
         evaluatedAt: nowIso,
       };
+      const resolvedGroupId =
+        entry.groupId !== undefined ? entry.groupId : existingEval?.groupId;
+      if (resolvedGroupId !== undefined) {
+        docObj.groupId = resolvedGroupId;
+      }
       if (resolvedSubmittedAt) {
         docObj.submittedAt = resolvedSubmittedAt;
       }
@@ -4974,6 +5190,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         getSessionByDate,
         getSessionRecords,
         createCourseworkAssignment,
+        updateCourseworkAssignment,
         deleteCourseworkAssignment,
         saveStudentEvaluations,
         assignFormFillupCoordinator,

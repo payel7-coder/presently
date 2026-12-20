@@ -144,11 +144,11 @@
     },
     "CourseworkAssignment": {
       "title": "CourseworkAssignment",
-      "description": "Coursework or lab assignment created by a teacher for a subject part",
+      "description": "Coursework assignment or individual/group project created by a teacher for a subject part",
       "type": "object",
       "properties": {
-        "title": { "type": "string", "description": "Assignment title", "maxLength": 160 },
-        "description": { "type": "string", "description": "Assignment instructions or rubric", "maxLength": 1000 },
+        "title": { "type": "string", "description": "Assignment or project title", "maxLength": 160 },
+        "description": { "type": "string", "description": "Assignment or project instructions or rubric", "maxLength": 1000 },
         "subjectId": { "type": "string", "description": "Subject ID" },
         "classId": { "type": "string", "description": "Class batch ID" },
         "part": { "type": "string", "enum": ["theory", "practical"], "description": "Subject part" },
@@ -157,13 +157,31 @@
         "assignedDate": { "type": "string", "description": "Assigned date YYYY-MM-DD" },
         "dueDate": { "type": "string", "description": "Due date YYYY-MM-DD" },
         "maxMarks": { "type": "number", "description": "Maximum marks for evaluation" },
+        "taskType": { "type": "string", "enum": ["assignment", "project"], "description": "Task category (defaults to assignment)" },
+        "projectMode": { "type": "string", "enum": ["individual", "group"], "description": "Whether a project is individual or group-based" },
+        "markingMode": { "type": "string", "enum": ["individual", "group"], "description": "Whether a group project is graded per group or per student" },
+        "projectGroups": {
+          "type": "array",
+          "description": "Student group rosters for group projects",
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "description": "Group identifier" },
+              "name": { "type": "string", "description": "Group display name", "maxLength": 80 },
+              "projectTitle": { "type": "string", "description": "Unique project topic or title assigned to this group", "maxLength": 160 },
+              "memberStudentIds": { "type": "array", "items": { "type": "string" }, "maxItems": 60 }
+            },
+            "required": ["id", "name", "memberStudentIds"]
+          }
+        },
         "createdAt": { "type": "string", "description": "ISO creation timestamp" }
       },
       "required": ["title", "subjectId", "classId", "part", "scopeKey", "teacherId", "assignedDate", "dueDate", "maxMarks"]
     },
     "StudentAssignmentEvaluation": {
       "title": "StudentAssignmentEvaluation",
-      "description": "Per-student submission tracking and teacher evaluation marks/feedback for an assignment",
+      "description": "Per-student submission tracking and teacher evaluation marks/feedback for an assignment or project",
       "type": "object",
       "properties": {
         "courseworkId": { "type": "string", "description": "Parent coursework assignment ID" },
@@ -174,6 +192,7 @@
         "scopeKey": { "type": "string", "description": "Deterministic scope key (<subjectId>__<classId>__<part>)" },
         "status": { "type": "string", "enum": ["pending", "submitted", "late", "graded", "missing"], "description": "Submission and grading state" },
         "marksObtained": { "type": "number", "description": "Score awarded by teacher" },
+        "groupId": { "type": "string", "description": "Optional project group ID when graded under a group project" },
         "submittedAt": { "type": "string", "description": "Submission timestamp or date" },
         "feedback": { "type": "string", "description": "Teacher evaluation notes", "maxLength": 500 },
         "evaluatedBy": { "type": "string", "description": "Evaluating teacher name or ID" },

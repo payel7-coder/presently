@@ -360,13 +360,34 @@ service cloud.firestore {
         && isOptStr(data, 'updatedAt', 64);
     }
 
+    function isValidProjectGroupsList(data) {
+      return !('projectGroups' in data)
+        || (
+          data.projectGroups is list
+          && data.projectGroups.size() <= 40
+          && (
+            data.projectGroups.size() == 0
+            || (
+              data.projectGroups[0] is map
+              && data.projectGroups[0].keys().hasOnly(['id', 'name', 'projectTitle', 'memberStudentIds'])
+              && data.projectGroups[0].keys().hasAll(['id', 'name', 'memberStudentIds'])
+              && isValidId(data.projectGroups[0].id)
+              && isNonEmptyStr(data.projectGroups[0].name, 80)
+              && isOptStr(data.projectGroups[0], 'projectTitle', 160)
+              && isScopedStringList(data.projectGroups[0], 'memberStudentIds', 60, 128)
+            )
+          )
+        );
+    }
+
     function isValidCourseworkSchema(data, courseworkId) {
       return data.keys().hasAll([
           'title', 'subjectId', 'classId', 'part', 'scopeKey', 'teacherId', 'assignedDate', 'dueDate', 'maxMarks'
         ])
         && data.keys().hasOnly([
           'id', 'title', 'description', 'subjectId', 'classId', 'part', 'scopeKey',
-          'teacherId', 'assignedDate', 'dueDate', 'maxMarks', 'createdAt'
+          'teacherId', 'assignedDate', 'dueDate', 'maxMarks',
+          'taskType', 'projectMode', 'markingMode', 'projectGroups', 'createdAt'
         ])
         && (!('id' in data) || data.id == courseworkId)
         && isNonEmptyStr(data.title, 160)
@@ -379,6 +400,11 @@ service cloud.firestore {
         && isNonEmptyStr(data.assignedDate, 32)
         && isNonEmptyStr(data.dueDate, 32)
         && data.maxMarks is number && data.maxMarks > 0 && data.maxMarks <= 1000
+        && (!('taskType' in data) || data.taskType in ['assignment', 'project'])
+        && (!('projectMode' in data) || data.projectMode in ['individual', 'group'])
+        && (!('markingMode' in data) || data.markingMode in ['individual', 'group'])
+        && (!('markingMode' in data) || data.markingMode != 'group' || ('taskType' in data && data.taskType == 'project' && 'projectMode' in data && data.projectMode == 'group'))
+        && isValidProjectGroupsList(data)
         && isOptStr(data, 'createdAt', 64);
     }
 
@@ -386,7 +412,7 @@ service cloud.firestore {
       return data.keys().hasAll(['courseworkId', 'studentId', 'subjectId', 'classId', 'part', 'scopeKey', 'status'])
         && data.keys().hasOnly([
           'id', 'courseworkId', 'studentId', 'subjectId', 'classId', 'part', 'scopeKey',
-          'status', 'marksObtained', 'submittedAt', 'feedback', 'evaluatedBy', 'evaluatedAt'
+          'status', 'marksObtained', 'groupId', 'submittedAt', 'feedback', 'evaluatedBy', 'evaluatedAt'
         ])
         && (!('id' in data) || data.id == evalId)
         && isValidId(data.courseworkId)
@@ -397,6 +423,7 @@ service cloud.firestore {
         && data.scopeKey == expectedPartScopeKey(data.subjectId, data.classId, data.part)
         && data.status in ['pending', 'submitted', 'late', 'graded', 'missing']
         && isOptNullableNumRange(data, 'marksObtained', 0, 1000)
+        && (!('groupId' in data) || data.groupId == null || isValidId(data.groupId))
         && isOptStr(data, 'submittedAt', 64)
         && isOptStr(data, 'feedback', 500)
         && isOptStr(data, 'evaluatedBy', 160)

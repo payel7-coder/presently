@@ -171,6 +171,19 @@ export interface CSVParseResult {
 
 export type AssignmentSubmissionStatus = 'pending' | 'submitted' | 'late' | 'graded' | 'missing';
 
+export type CourseworkTaskType = 'assignment' | 'project';
+
+export type ProjectMode = 'individual' | 'group';
+
+export type ProjectMarkingMode = 'individual' | 'group';
+
+export interface ProjectGroup {
+  id: string;
+  name: string;
+  projectTitle?: string;
+  memberStudentIds: string[];
+}
+
 export interface CourseworkAssignment {
   id: string;
   title: string;
@@ -183,6 +196,10 @@ export interface CourseworkAssignment {
   assignedDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
   maxMarks: number;
+  taskType?: CourseworkTaskType;
+  projectMode?: ProjectMode;
+  markingMode?: ProjectMarkingMode;
+  projectGroups?: ProjectGroup[];
   createdAt: string;
 }
 
@@ -196,6 +213,7 @@ export interface StudentAssignmentEvaluation {
   scopeKey?: string;
   status: AssignmentSubmissionStatus;
   marksObtained?: number | null;
+  groupId?: string | null;
   submittedAt?: string;
   feedback?: string;
   evaluatedBy?: string;
