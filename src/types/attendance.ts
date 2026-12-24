@@ -247,6 +247,15 @@ export interface FormFillupFeeConfig {
   practicalFeePerSubject: number; // 7. per practical subject
   questionFee: number; // 8. flat per student
   delayFee: number; // 9. late / delay fee when applicable
+  ictFee?: number; // 10. flat ICT fee per candidate across all semesters (default 50, Institute share)
+  // Optional 8th semester BTEB notice fees (Dec 2026 notice)
+  academicTranscriptFee?: number; // Flat per regular 8th sem student (Board share, default 200)
+  certificateFee?: number; // Flat per regular 8th sem student (Board share, default 120)
+  industrialAttachmentReportBookFee?: number; // IA Report Book portion (default 150)
+  industrialAttachmentBoardFee?: number; // IA Board share (default 70)
+  industrialAttachmentInstituteFee?: number; // IA Institute share (default 380)
+  industrialAttachmentCenterInstituteFee?: number; // 8th sem IA center fee - Institute share (default 200)
+  industrialAttachmentCenterPracticalFee?: number; // 8th sem IA center fee - Practical Center share (default 300)
   updatedAt: string;
   updatedBy?: string;
 }
@@ -261,6 +270,7 @@ export interface FormFillupStudentRecord {
   referredSemestersCount: number;
   practicalSubjectsCount: number;
   applyDelayFee: boolean;
+  includeIndustrialAttachment?: boolean; // Optional toggle for irregular/referred-only 8th sem students
   resultSummaryNote?: string;
   calculatedAmountTk: number;
   paymentStatus: FormFillupPaymentStatus;

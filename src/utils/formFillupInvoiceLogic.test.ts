@@ -43,6 +43,7 @@ const photoFeeConfig: FormFillupFeeConfig = {
   practicalFeePerSubject: 40,
   questionFee: 50,
   delayFee: 300,
+  ictFee: 0,
   updatedAt: '2026-11-22T00:00:00Z',
 };
 
@@ -295,3 +296,64 @@ test('canGenerateFormFillupInvoice authorizes only assigned coordinator or admin
   );
   assert.equal(deriveTechnologyShortLabel(class7th), 'CST-7th');
 });
+
+test('buildFormFillupInvoiceSummary computes official 8th semester Dec 2026 notice breakdown accurately', async () => {
+  const { createDefaultFeeConfig } = await import('./formFillupLogic');
+  const class8th: ClassGroup = {
+    id: 'cls-8',
+    name: 'CST 8th Semester',
+    section: 'Shift-1 (Day)',
+    department: 'Computer Science & Technology',
+    semester: '8th',
+    academicYear: '2026',
+    roomNumber: '801',
+    technology: 'Computer Science & Technology (85)',
+  };
+  const cfg = createDefaultFeeConfig('8th', 'cls-8');
+  const students: Student[] = [
+    { id: 's8-1', rollNumber: '800101', name: 'Student A', email: 'a@bteb.edu.bd', gender: 'Male', classId: 'cls-8', status: 'active' },
+    { id: 's8-2', rollNumber: '800102', name: 'Student B', email: 'b@bteb.edu.bd', gender: 'Female', classId: 'cls-8', status: 'active' },
+  ];
+  const records: FormFillupStudentRecord[] = [
+    {
+      id: 'rec-s8-1', semester: '8th', classId: 'cls-8', studentId: 's8-1',
+      resultStatus: 'regular', referredSubjectsCount: 0, referredSemestersCount: 0,
+      practicalSubjectsCount: 0, applyDelayFee: false, calculatedAmountTk: 2250,
+      paymentStatus: 'paid', updatedAt: '2026-12-21T00:00:00Z',
+    },
+    {
+      id: 'rec-s8-2', semester: '8th', classId: 'cls-8', studentId: 's8-2',
+      resultStatus: 'regular', referredSubjectsCount: 0, referredSemestersCount: 0,
+      practicalSubjectsCount: 0, applyDelayFee: false, calculatedAmountTk: 2250,
+      paymentStatus: 'paid', updatedAt: '2026-12-21T00:00:00Z',
+    },
+  ];
+  const invoice = buildFormFillupInvoiceSummary({
+    classGroup: class8th,
+    students,
+    records,
+    feeConfig: cfg,
+  });
+
+  assert.equal(invoice.isEighthSemester, true);
+  assert.equal(invoice.rows.academicTranscript.totalTk, 400);
+  assert.equal(invoice.rows.academicTranscript.boardShareTk, 400);
+  assert.equal(invoice.rows.certificate.totalTk, 240);
+  assert.equal(invoice.rows.certificate.boardShareTk, 240);
+  assert.equal(invoice.rows.industrialAttachment.totalTk, 1200);
+  assert.equal(invoice.rows.industrialAttachment.boardShareTk, 140);
+  assert.equal(invoice.rows.industrialAttachment.instituteShareTk, 760);
+  assert.equal(invoice.rows.industrialAttachmentCenter.totalTk, 1000);
+  assert.equal(invoice.rows.industrialAttachmentCenter.instituteShareTk, 400);
+  assert.equal(invoice.rows.questionFee.totalTk, 0);
+  assert.equal(invoice.rows.ictFee.count, 2);
+  assert.equal(invoice.rows.ictFee.totalTk, 100);
+  assert.equal(invoice.rows.ictFee.instituteShareTk, 100);
+  assert.equal(invoice.rows.practicalFee.totalTk, 0);
+  assert.equal(invoice.grandTotalTk, 4500);
+  assert.equal(invoice.boardTotalTk, 2340);
+  assert.equal(invoice.instituteTotalTk, 1260);
+  assert.equal(invoice.reportBookTotalTk, 300);
+  assert.equal(invoice.centerTotalTk, 600);
+});
+

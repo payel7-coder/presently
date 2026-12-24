@@ -327,6 +327,7 @@ interface AttendanceContextType {
       referredSemestersCount: number;
       practicalSubjectsCount: number;
       applyDelayFee: boolean;
+      includeIndustrialAttachment?: boolean;
       resultSummaryNote?: string;
       paymentStatus: FormFillupPaymentStatus;
     }>,
@@ -3673,6 +3674,55 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       practicalFeePerSubject: Number(configInput.practicalFeePerSubject) || 0,
       questionFee: Number(configInput.questionFee) || 0,
       delayFee: Number(configInput.delayFee) || 0,
+      ...(typeof configInput.ictFee === 'number'
+        ? { ictFee: Math.max(0, Number(configInput.ictFee) || 0) }
+        : {}),
+      ...(typeof configInput.academicTranscriptFee === 'number'
+        ? { academicTranscriptFee: Math.max(0, Number(configInput.academicTranscriptFee) || 0) }
+        : {}),
+      ...(typeof configInput.certificateFee === 'number'
+        ? { certificateFee: Math.max(0, Number(configInput.certificateFee) || 0) }
+        : {}),
+      ...(typeof configInput.industrialAttachmentReportBookFee === 'number'
+        ? {
+            industrialAttachmentReportBookFee: Math.max(
+              0,
+              Number(configInput.industrialAttachmentReportBookFee) || 0
+            ),
+          }
+        : {}),
+      ...(typeof configInput.industrialAttachmentBoardFee === 'number'
+        ? {
+            industrialAttachmentBoardFee: Math.max(
+              0,
+              Number(configInput.industrialAttachmentBoardFee) || 0
+            ),
+          }
+        : {}),
+      ...(typeof configInput.industrialAttachmentInstituteFee === 'number'
+        ? {
+            industrialAttachmentInstituteFee: Math.max(
+              0,
+              Number(configInput.industrialAttachmentInstituteFee) || 0
+            ),
+          }
+        : {}),
+      ...(typeof configInput.industrialAttachmentCenterInstituteFee === 'number'
+        ? {
+            industrialAttachmentCenterInstituteFee: Math.max(
+              0,
+              Number(configInput.industrialAttachmentCenterInstituteFee) || 0
+            ),
+          }
+        : {}),
+      ...(typeof configInput.industrialAttachmentCenterPracticalFee === 'number'
+        ? {
+            industrialAttachmentCenterPracticalFee: Math.max(
+              0,
+              Number(configInput.industrialAttachmentCenterPracticalFee) || 0
+            ),
+          }
+        : {}),
       updatedAt: nowIso,
       updatedBy,
     };
@@ -3686,6 +3736,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           referredSemestersCount: rec.referredSemestersCount,
           practicalSubjectsCount: rec.practicalSubjectsCount,
           applyDelayFee: rec.applyDelayFee,
+          ...(typeof rec.includeIndustrialAttachment === 'boolean'
+            ? { includeIndustrialAttachment: rec.includeIndustrialAttachment }
+            : {}),
         });
         return {
           ...rec,
@@ -3710,7 +3763,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     try {
       const batch = writeBatch(db);
-      batch.set(doc(db, 'formFillupFeeConfigs', savedConfig.id), savedConfig);
+      const cleanConfig: Record<string, unknown> = { ...savedConfig };
+      Object.keys(cleanConfig).forEach(k => cleanConfig[k] === undefined && delete cleanConfig[k]);
+      batch.set(doc(db, 'formFillupFeeConfigs', savedConfig.id), cleanConfig);
       classRecordsToRecalculate.forEach(rec => {
         const cleanRec: Record<string, unknown> = { ...rec };
         Object.keys(cleanRec).forEach(k => cleanRec[k] === undefined && delete cleanRec[k]);
@@ -3751,6 +3806,7 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       referredSemestersCount: number;
       practicalSubjectsCount: number;
       applyDelayFee: boolean;
+      includeIndustrialAttachment?: boolean;
       resultSummaryNote?: string;
       paymentStatus: FormFillupPaymentStatus;
     }>,
@@ -3774,6 +3830,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         referredSemestersCount: entry.referredSemestersCount,
         practicalSubjectsCount: entry.practicalSubjectsCount,
         applyDelayFee: entry.applyDelayFee,
+        ...(typeof entry.includeIndustrialAttachment === 'boolean'
+          ? { includeIndustrialAttachment: entry.includeIndustrialAttachment }
+          : {}),
       });
 
       const breakdown = calculateStudentFormFillupFee(effectiveConfig, normalized);
@@ -3789,6 +3848,9 @@ export const AttendanceProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         referredSemestersCount: normalized.referredSemestersCount,
         practicalSubjectsCount: normalized.practicalSubjectsCount,
         applyDelayFee: normalized.applyDelayFee,
+        ...(typeof normalized.includeIndustrialAttachment === 'boolean'
+          ? { includeIndustrialAttachment: normalized.includeIndustrialAttachment }
+          : {}),
         calculatedAmountTk: breakdown.totalAmountTk,
         paymentStatus: entry.paymentStatus,
         updatedAt: nowIso,

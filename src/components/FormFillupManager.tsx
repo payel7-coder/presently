@@ -19,10 +19,14 @@ import {
   DerivedFormFillupResult,
   deriveFormFillupInputFromSemesterResults,
   doesFormFillupRecordDifferFromOfficialResult,
+  EighthSemesterNoticeRates,
   exportFormFillupToCSV,
   FeeBreakdown,
   filterVisibleFormFillupClasses,
   formatResultStatusLabel,
+  getResolved8thSemesterRates,
+  getResolvedIctFee,
+  isEighthSemester,
   normalizeResultInput,
   validateFeeConfig,
 } from '../utils/formFillupLogic';
@@ -65,24 +69,41 @@ interface StudentDraftRow {
   referredSemestersCount: number;
   practicalSubjectsCount: number;
   applyDelayFee: boolean;
+  includeIndustrialAttachment?: boolean;
   resultSummaryNote: string;
   paymentStatus: FormFillupPaymentStatus;
 }
 
 const FEE_METRIC_FIELDS: Array<{
-  key: keyof typeof DEFAULT_BTEB_FORM_FILLUP_RATES;
+  key: keyof typeof DEFAULT_BTEB_FORM_FILLUP_RATES | 'ictFee';
   label: string;
   unit: string;
 }> = [
-  { key: 'examFee', label: '1. Exam Fee', unit: 'Flat / Student' },
-  { key: 'referredExamFeePerSubject', label: '2. Referred Exam Fee', unit: 'Per Ref Subject' },
-  { key: 'marksheetFeeRegular', label: '3. Marksheet Fee (Regular)', unit: 'Flat / Student' },
-  { key: 'marksheetFeeReferredPerSemester', label: '4. Marksheet Fee (Referred)', unit: 'Per Ref Semester' },
-  { key: 'centerFeeRegular', label: '5. Center Fee (Regular)', unit: 'Flat / Student' },
+  { key: 'examFee', label: '1. Exam Fee', unit: 'Flat / Student (Board)' },
+  { key: 'referredExamFeePerSubject', label: '2. Referred Exam Fee', unit: 'Per Ref Subject (Board)' },
+  { key: 'marksheetFeeRegular', label: '3. Marksheet Fee (Regular)', unit: 'Flat / Student (Board)' },
+  { key: 'marksheetFeeReferredPerSemester', label: '4. Marksheet Fee (Referred)', unit: 'Per Ref Semester (Board)' },
+  { key: 'centerFeeRegular', label: '5. Center Fee (Regular)', unit: 'Min. Irregular / Regular' },
   { key: 'centerFeeReferredPerSemester', label: '6. Center Fee (Referred)', unit: 'Per Ref Semester' },
-  { key: 'practicalFeePerSubject', label: '7. Practical Fee', unit: 'Per Practical Subject' },
-  { key: 'questionFee', label: '8. Question Fee', unit: 'Flat / Student' },
-  { key: 'delayFee', label: '9. Delay Fee', unit: 'Flat Late Fine' },
+  { key: 'practicalFeePerSubject', label: '7. Practical Fee', unit: 'Per Practical Subject (Center)' },
+  { key: 'questionFee', label: '8. Question Fee', unit: 'Flat / Candidate' },
+  { key: 'ictFee', label: '9. ICT Fee', unit: 'Flat / Candidate (All Sem)' },
+  { key: 'delayFee', label: '10. Delay Fee', unit: 'Late Submission Fine' },
+];
+
+const EIGHTH_SEMESTER_FEE_FIELDS: Array<{
+  key: keyof EighthSemesterNoticeRates;
+  label: string;
+  unit: string;
+  group: 'flat' | 'ia' | 'ia_center';
+}> = [
+  { key: 'academicTranscriptFee', label: 'Academic Transcript Fee', unit: 'Flat / Regular · Board Share', group: 'flat' },
+  { key: 'certificateFee', label: 'Certificate Fee', unit: 'Flat / Regular · Board Share', group: 'flat' },
+  { key: 'industrialAttachmentReportBookFee', label: 'Report Book Fee', unit: 'IA Part · প্রতিবেদন বই', group: 'ia' },
+  { key: 'industrialAttachmentBoardFee', label: 'Board Share', unit: 'IA Part · বোর্ড পাবে', group: 'ia' },
+  { key: 'industrialAttachmentInstituteFee', label: 'Institute Share', unit: 'IA Part · প্রতিষ্ঠান পাবে', group: 'ia' },
+  { key: 'industrialAttachmentCenterInstituteFee', label: 'Institute Share', unit: 'IA Center · প্রতিষ্ঠান পাবে', group: 'ia_center' },
+  { key: 'industrialAttachmentCenterPracticalFee', label: 'Practical Center Share', unit: 'IA Center · ব্যবহারিক কেন্দ্র', group: 'ia_center' },
 ];
 
 export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initialClassId }) => {
@@ -236,6 +257,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
           referredSemestersCount: existing.referredSemestersCount,
           practicalSubjectsCount: existing.practicalSubjectsCount,
           applyDelayFee: existing.applyDelayFee,
+          ...(typeof existing.includeIndustrialAttachment === 'boolean'
+            ? { includeIndustrialAttachment: existing.includeIndustrialAttachment }
+            : {}),
           resultSummaryNote: existing.resultSummaryNote || '',
           paymentStatus: existing.paymentStatus,
         };
@@ -318,6 +342,13 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
   const effectiveFeeConfig: FormFillupFeeConfig | undefined =
     canEditFeeSchedule ? (feeConfigDraft || persistedFeeConfig) : persistedFeeConfig;
 
+  const is8thSem = selectedClass ? isEighthSemester(selectedClass.semester) : false;
+
+  const resolved8thRates = useMemo(
+    () => getResolved8thSemesterRates(effectiveFeeConfig || {}),
+    [effectiveFeeConfig]
+  );
+
   // Build synthetic FormFillupStudentRecord array from live drafts for live KPI + PDF/CSV parity
   const liveDraftRecords = useMemo(() => {
     if (!selectedClass || !effectiveFeeConfig) return [];
@@ -344,6 +375,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
         referredSemestersCount: normalized.referredSemestersCount,
         practicalSubjectsCount: normalized.practicalSubjectsCount,
         applyDelayFee: normalized.applyDelayFee,
+        ...(typeof normalized.includeIndustrialAttachment === 'boolean'
+          ? { includeIndustrialAttachment: normalized.includeIndustrialAttachment }
+          : {}),
         ...(draft.resultSummaryNote.trim()
           ? { resultSummaryNote: draft.resultSummaryNote.trim() }
           : {}),
@@ -364,6 +398,10 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
         paidOrSubmittedCount: 0,
         totalCollectibleTk: 0,
         totalCollectedTk: 0,
+        totalBoardShareTk: 0,
+        totalInstituteShareTk: 0,
+        totalReportBookShareTk: 0,
+        totalCenterShareTk: 0,
       };
     }
     return calculateFormFillupBatchTotals({
@@ -463,7 +501,7 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
   }, [activeClassStudents, studentDrafts, searchTerm, resultFilter]);
 
   const updateFeeField = (
-    key: keyof typeof DEFAULT_BTEB_FORM_FILLUP_RATES,
+    key: keyof typeof DEFAULT_BTEB_FORM_FILLUP_RATES | 'ictFee' | keyof EighthSemesterNoticeRates,
     rawVal: string
   ) => {
     if (!canEditFeeSchedule || !feeConfigDraft) return;
@@ -474,13 +512,35 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
     });
   };
 
+  const buildConfigPayload = (cfg: FormFillupFeeConfig) => {
+    const base = {
+      semester: selectedClass!.semester,
+      classId: selectedClass!.id,
+      examFee: cfg.examFee,
+      referredExamFeePerSubject: cfg.referredExamFeePerSubject,
+      marksheetFeeRegular: cfg.marksheetFeeRegular,
+      marksheetFeeReferredPerSemester: cfg.marksheetFeeReferredPerSemester,
+      centerFeeRegular: cfg.centerFeeRegular,
+      centerFeeReferredPerSemester: cfg.centerFeeReferredPerSemester,
+      practicalFeePerSubject: cfg.practicalFeePerSubject,
+      questionFee: cfg.questionFee,
+      ictFee: getResolvedIctFee(cfg),
+      delayFee: cfg.delayFee,
+    };
+    if (isEighthSemester(selectedClass!.semester)) {
+      const r8 = getResolved8thSemesterRates(cfg);
+      return { ...base, ...r8 };
+    }
+    return base;
+  };
+
   const handleSaveFeeSchedule = async () => {
     if (!selectedClass || !feeConfigDraft || !canEditFeeSchedule) return;
     const check = validateFeeConfig(feeConfigDraft);
     if (!check.valid) {
       setStatusMessage({
         type: 'error',
-        text: check.error || 'Please enter valid non-negative Tk amounts for all 9 metrics.',
+        text: check.error || 'Please enter valid non-negative Tk amounts for all fee metrics.',
       });
       return;
     }
@@ -488,23 +548,13 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
     setIsSavingConfig(true);
     setStatusMessage(null);
     try {
-      const saved = await saveFormFillupFeeConfig({
-        semester: selectedClass.semester,
-        classId: selectedClass.id,
-        examFee: feeConfigDraft.examFee,
-        referredExamFeePerSubject: feeConfigDraft.referredExamFeePerSubject,
-        marksheetFeeRegular: feeConfigDraft.marksheetFeeRegular,
-        marksheetFeeReferredPerSemester: feeConfigDraft.marksheetFeeReferredPerSemester,
-        centerFeeRegular: feeConfigDraft.centerFeeRegular,
-        centerFeeReferredPerSemester: feeConfigDraft.centerFeeReferredPerSemester,
-        practicalFeePerSubject: feeConfigDraft.practicalFeePerSubject,
-        questionFee: feeConfigDraft.questionFee,
-        delayFee: feeConfigDraft.delayFee,
-      });
+      const saved = await saveFormFillupFeeConfig(buildConfigPayload(feeConfigDraft));
       setFeeConfigDraft(saved);
       setStatusMessage({
         type: 'success',
-        text: `Saved 9-metric Form Fill-up fee schedule for ${selectedClass.name}.`,
+        text: isEighthSemester(selectedClass.semester)
+          ? `Saved 8th Semester Form Fill-up fee schedule (incl. Transcript, Certificate & Industrial Attachment breakdown) for ${selectedClass.name}.`
+          : `Saved 10-metric Form Fill-up fee schedule (incl. ICT Fee) for ${selectedClass.name}.`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -521,7 +571,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
     setFeeConfigDraft(createDefaultFeeConfig(selectedClass.semester, selectedClass.id));
     setStatusMessage({
       type: 'success',
-      text: 'Loaded default BTEB Form Fill-up fee rates into editor. Click Save Fee Schedule to persist.',
+      text: isEighthSemester(selectedClass.semester)
+        ? 'Loaded official BTEB Notice (21 Dec 2026) 8th Semester rates into editor. Click Save Fee Schedule to persist.'
+        : 'Loaded official BTEB Notice (21 Dec 2026) Form Fill-up fee rates into editor. Click Save Fee Schedule to persist.',
     });
   };
 
@@ -564,6 +616,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
         referredSemestersCount: merged.referredSemestersCount,
         practicalSubjectsCount: merged.practicalSubjectsCount,
         applyDelayFee: merged.applyDelayFee,
+        ...(typeof merged.includeIndustrialAttachment === 'boolean'
+          ? { includeIndustrialAttachment: merged.includeIndustrialAttachment }
+          : {}),
       });
 
       return {
@@ -721,19 +776,7 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
           throw new Error(check.error || 'Please fix invalid fee rate inputs before saving records.');
         }
 
-        persistedConfig = await saveFormFillupFeeConfig({
-          semester: selectedClass.semester,
-          classId: selectedClass.id,
-          examFee: effectiveFeeConfig.examFee,
-          referredExamFeePerSubject: effectiveFeeConfig.referredExamFeePerSubject,
-          marksheetFeeRegular: effectiveFeeConfig.marksheetFeeRegular,
-          marksheetFeeReferredPerSemester: effectiveFeeConfig.marksheetFeeReferredPerSemester,
-          centerFeeRegular: effectiveFeeConfig.centerFeeRegular,
-          centerFeeReferredPerSemester: effectiveFeeConfig.centerFeeReferredPerSemester,
-          practicalFeePerSubject: effectiveFeeConfig.practicalFeePerSubject,
-          questionFee: effectiveFeeConfig.questionFee,
-          delayFee: effectiveFeeConfig.delayFee,
-        });
+        persistedConfig = await saveFormFillupFeeConfig(buildConfigPayload(effectiveFeeConfig));
       }
 
       const entries = activeClassStudents.map(stu => {
@@ -754,6 +797,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
           referredSemestersCount: draft.referredSemestersCount,
           practicalSubjectsCount: draft.practicalSubjectsCount,
           applyDelayFee: draft.applyDelayFee,
+          ...(typeof draft.includeIndustrialAttachment === 'boolean'
+            ? { includeIndustrialAttachment: draft.includeIndustrialAttachment }
+            : {}),
           resultSummaryNote: draft.resultSummaryNote,
           paymentStatus: draft.paymentStatus,
         };
@@ -790,19 +836,7 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
       if (!check.valid) {
         throw new Error(check.error || 'Please fix invalid fee rate inputs before importing results.');
       }
-      persistedConfig = await saveFormFillupFeeConfig({
-        semester: selectedClass.semester,
-        classId: selectedClass.id,
-        examFee: effectiveFeeConfig.examFee,
-        referredExamFeePerSubject: effectiveFeeConfig.referredExamFeePerSubject,
-        marksheetFeeRegular: effectiveFeeConfig.marksheetFeeRegular,
-        marksheetFeeReferredPerSemester: effectiveFeeConfig.marksheetFeeReferredPerSemester,
-        centerFeeRegular: effectiveFeeConfig.centerFeeRegular,
-        centerFeeReferredPerSemester: effectiveFeeConfig.centerFeeReferredPerSemester,
-        practicalFeePerSubject: effectiveFeeConfig.practicalFeePerSubject,
-        questionFee: effectiveFeeConfig.questionFee,
-        delayFee: effectiveFeeConfig.delayFee,
-      });
+      persistedConfig = await saveFormFillupFeeConfig(buildConfigPayload(effectiveFeeConfig));
     }
 
     const importedByStudentId = new Map<string, ImportedStudentResultRow>(
@@ -974,7 +1008,7 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
           </h1>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
             {canEditFeeSchedule
-              ? 'Configure all 9 examination fee metrics per semester, assign coordinators, and review student payable BDT amounts.'
+              ? 'Configure all 10 examination fee metrics (incl. ICT Fee) per semester, assign coordinators, and review student payable BDT amounts.'
               : 'Enter each student\u0027s examination result details and auto-calculate payable BDT amounts using the official admin-configured fee schedule.'}
           </p>
         </div>
@@ -1293,7 +1327,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                   ৳ {batchSummary.totalCollectibleTk.toLocaleString()}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Auto-computed from 9 metrics
+                  {is8thSem
+                    ? `Board ৳${batchSummary.totalBoardShareTk.toLocaleString()} · Inst ৳${batchSummary.totalInstituteShareTk.toLocaleString()} · RB ৳${batchSummary.totalReportBookShareTk.toLocaleString()} · Ctr ৳${batchSummary.totalCenterShareTk.toLocaleString()}`
+                    : 'Auto-computed from 10 metrics'}
                 </p>
               </div>
 
@@ -1313,9 +1349,9 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
               </div>
             </div>
 
-            {/* 9-Metric Configurable Fee Structure (Editable by Admin Only) */}
+            {/* 10-Metric Configurable Fee Structure (Editable by Admin Only) */}
             <section
-              aria-label="9-Metric Form Fill-up Fee Schedule"
+              aria-label="Form Fill-up Fee Schedule"
               className="bg-white rounded-xl border border-slate-200 overflow-hidden"
             >
               <div className="p-4 sm:px-5 bg-slate-50/70 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1327,11 +1363,15 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                   <SlidersHorizontal className="w-4 h-4 text-emerald-600 shrink-0" />
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">
-                      9-Metric Examination Fee Rates (BDT / Tk) — {selectedClass.semester} Semester
+                      {is8thSem
+                        ? `BTEB 8th Semester Fee Rates (BDT / Tk) — Dec 2026 Notice`
+                        : `10-Metric Examination Fee Rates (BDT / Tk) — ${selectedClass.semester} Semester`}
                     </h2>
                     <p className="text-[11px] text-slate-500">
                       {canEditFeeSchedule
-                        ? 'Admin Fee Controls: Adjust any metric below; student payable totals recalculate automatically in real time.'
+                        ? is8thSem
+                          ? 'Admin Fee Controls: Base rates plus Academic Transcript, Certificate, and Industrial Attachment breakdowns recalculate totals live.'
+                          : 'Admin Fee Controls: Adjust any metric below; student payable totals recalculate automatically in real time.'
                         : 'Set by administration (read-only). Payable totals below are calculated automatically from these official rates.'}
                     </p>
                   </div>
@@ -1383,46 +1423,234 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
               </div>
 
               {isFeePanelOpen && (
-                <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 tabular-nums">
-                  {FEE_METRIC_FIELDS.map(field => {
-                    const inputId = `fee-metric-${field.key}`;
-                    return (
-                      <div
-                        key={field.key}
-                        className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 flex items-center justify-between gap-3"
-                      >
-                        <label htmlFor={inputId} className="min-w-0">
-                          <span className="text-xs font-semibold text-slate-900 block truncate">
-                            {field.label}
-                          </span>
-                          <span className="text-[11px] text-slate-500 block">
-                            {field.unit}
-                          </span>
-                        </label>
-                        <div className="relative w-28 shrink-0">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
-                            ৳
-                          </span>
-                          <input
-                            id={inputId}
-                            type="number"
-                            min={0}
-                            max={100000}
-                            disabled={!canEditFeeSchedule}
-                            readOnly={!canEditFeeSchedule}
-                            aria-readonly={!canEditFeeSchedule}
-                            value={effectiveFeeConfig[field.key]}
-                            onChange={e => updateFeeField(field.key, e.target.value)}
-                            className={`w-full h-9 pl-7 pr-2.5 text-right font-mono text-xs font-bold rounded-lg border focus:outline-none ${
-                              canEditFeeSchedule
-                                ? 'text-slate-900 bg-white border-slate-200 focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600'
-                                : 'text-slate-600 bg-slate-100 border-slate-200 cursor-not-allowed'
-                            }`}
-                          />
+                <div className="p-5 space-y-5 tabular-nums">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                    {FEE_METRIC_FIELDS.map(field => {
+                      const inputId = `fee-metric-${field.key}`;
+                      const fieldVal =
+                        field.key === 'ictFee'
+                          ? getResolvedIctFee(effectiveFeeConfig)
+                          : effectiveFeeConfig[field.key];
+                      return (
+                        <div
+                          key={field.key}
+                          className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 flex flex-col justify-between gap-2"
+                        >
+                          <label htmlFor={inputId} className="min-w-0">
+                            <span className="text-xs font-semibold text-slate-900 block truncate">
+                              {field.label}
+                            </span>
+                            <span className="text-[11px] text-slate-500 block truncate">
+                              {field.unit}
+                            </span>
+                          </label>
+                          <div className="relative w-full">
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                              ৳
+                            </span>
+                            <input
+                              id={inputId}
+                              type="number"
+                              min={0}
+                              max={100000}
+                              disabled={!canEditFeeSchedule}
+                              readOnly={!canEditFeeSchedule}
+                              aria-readonly={!canEditFeeSchedule}
+                              value={fieldVal}
+                              onChange={e => updateFeeField(field.key, e.target.value)}
+                              className={`w-full h-9 pl-7 pr-2.5 text-right font-mono text-xs font-bold rounded-lg border focus:outline-none ${
+                                canEditFeeSchedule
+                                  ? 'text-slate-900 bg-white border-slate-200 focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600'
+                                  : 'text-slate-600 bg-slate-100 border-slate-200 cursor-not-allowed'
+                              }`}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {is8thSem && (
+                    <div className="pt-4 border-t border-slate-200 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                            8th Semester Notice Components (BTEB Memo 21 Dec 2026)
+                          </h3>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Transcript &amp; Certificate are flat Board-share fees for regular 8th semester students. Industrial Attachment &amp; IA Center split automatically across Report Book, Board, Institute, and Practical Center.
+                          </p>
+                        </div>
+                        {(() => {
+                          const regSample = calculateStudentFormFillupFee(effectiveFeeConfig, {
+                            resultStatus: 'regular',
+                            referredSubjectsCount: 0,
+                            referredSemestersCount: 0,
+                            practicalSubjectsCount: 0,
+                            applyDelayFee: false,
+                          });
+                          return (
+                            <span className="text-xs font-bold font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-lg whitespace-nowrap shrink-0">
+                              Regular Total: ৳ {regSample.totalAmountTk.toLocaleString()}
+                            </span>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        {/* Group 1: Transcript & Certificate (Board Share) */}
+                        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                            <span className="text-[11px] font-bold text-slate-800">
+                              Transcript &amp; Certificate (Board)
+                            </span>
+                            <span className="text-[11px] font-mono font-bold text-slate-700">
+                              ৳ {(resolved8thRates.academicTranscriptFee + resolved8thRates.certificateFee).toLocaleString()}
+                            </span>
+                          </div>
+                          {EIGHTH_SEMESTER_FEE_FIELDS.filter(f => f.group === 'flat').map(field => {
+                            const inputId = `fee-metric-${field.key}`;
+                            return (
+                              <div key={field.key} className="flex items-center justify-between gap-2">
+                                <label htmlFor={inputId} className="min-w-0">
+                                  <span className="text-xs font-semibold text-slate-900 block truncate">
+                                    {field.label}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 block">
+                                    {field.unit}
+                                  </span>
+                                </label>
+                                <div className="relative w-24 shrink-0">
+                                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                                    ৳
+                                  </span>
+                                  <input
+                                    id={inputId}
+                                    type="number"
+                                    min={0}
+                                    max={100000}
+                                    disabled={!canEditFeeSchedule}
+                                    readOnly={!canEditFeeSchedule}
+                                    aria-readonly={!canEditFeeSchedule}
+                                    value={resolved8thRates[field.key]}
+                                    onChange={e => updateFeeField(field.key, e.target.value)}
+                                    className={`w-full h-8 pl-6 pr-2 text-right font-mono text-xs font-bold rounded-lg border focus:outline-none ${
+                                      canEditFeeSchedule
+                                        ? 'text-slate-900 bg-white border-slate-200 focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600'
+                                        : 'text-slate-600 bg-slate-100 border-slate-200 cursor-not-allowed'
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Group 2: Industrial Attachment Fee (600 Tk) */}
+                        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                            <span className="text-[11px] font-bold text-slate-800">
+                              Industrial Attachment Fee
+                            </span>
+                            <span className="text-[11px] font-mono font-bold text-emerald-700">
+                              Total ৳ {(
+                                resolved8thRates.industrialAttachmentReportBookFee +
+                                resolved8thRates.industrialAttachmentBoardFee +
+                                resolved8thRates.industrialAttachmentInstituteFee
+                              ).toLocaleString()}
+                            </span>
+                          </div>
+                          {EIGHTH_SEMESTER_FEE_FIELDS.filter(f => f.group === 'ia').map(field => {
+                            const inputId = `fee-metric-${field.key}`;
+                            return (
+                              <div key={field.key} className="flex items-center justify-between gap-2">
+                                <label htmlFor={inputId} className="min-w-0">
+                                  <span className="text-xs font-semibold text-slate-900 block truncate">
+                                    {field.label}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 block">
+                                    {field.unit}
+                                  </span>
+                                </label>
+                                <div className="relative w-24 shrink-0">
+                                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                                    ৳
+                                  </span>
+                                  <input
+                                    id={inputId}
+                                    type="number"
+                                    min={0}
+                                    max={100000}
+                                    disabled={!canEditFeeSchedule}
+                                    readOnly={!canEditFeeSchedule}
+                                    aria-readonly={!canEditFeeSchedule}
+                                    value={resolved8thRates[field.key]}
+                                    onChange={e => updateFeeField(field.key, e.target.value)}
+                                    className={`w-full h-8 pl-6 pr-2 text-right font-mono text-xs font-bold rounded-lg border focus:outline-none ${
+                                      canEditFeeSchedule
+                                        ? 'text-slate-900 bg-white border-slate-200 focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600'
+                                        : 'text-slate-600 bg-slate-100 border-slate-200 cursor-not-allowed'
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Group 3: 8th Sem IA Exam Center Fee (500 Tk) */}
+                        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                            <span className="text-[11px] font-bold text-slate-800">
+                              IA Exam Center Fee
+                            </span>
+                            <span className="text-[11px] font-mono font-bold text-emerald-700">
+                              Total ৳ {(
+                                resolved8thRates.industrialAttachmentCenterInstituteFee +
+                                resolved8thRates.industrialAttachmentCenterPracticalFee
+                              ).toLocaleString()}
+                            </span>
+                          </div>
+                          {EIGHTH_SEMESTER_FEE_FIELDS.filter(f => f.group === 'ia_center').map(field => {
+                            const inputId = `fee-metric-${field.key}`;
+                            return (
+                              <div key={field.key} className="flex items-center justify-between gap-2">
+                                <label htmlFor={inputId} className="min-w-0">
+                                  <span className="text-xs font-semibold text-slate-900 block truncate">
+                                    {field.label}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 block">
+                                    {field.unit}
+                                  </span>
+                                </label>
+                                <div className="relative w-24 shrink-0">
+                                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                                    ৳
+                                  </span>
+                                  <input
+                                    id={inputId}
+                                    type="number"
+                                    min={0}
+                                    max={100000}
+                                    disabled={!canEditFeeSchedule}
+                                    readOnly={!canEditFeeSchedule}
+                                    aria-readonly={!canEditFeeSchedule}
+                                    value={resolved8thRates[field.key]}
+                                    onChange={e => updateFeeField(field.key, e.target.value)}
+                                    className={`w-full h-8 pl-6 pr-2 text-right font-mono text-xs font-bold rounded-lg border focus:outline-none ${
+                                      canEditFeeSchedule
+                                        ? 'text-slate-900 bg-white border-slate-200 focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600'
+                                        : 'text-slate-600 bg-slate-100 border-slate-200 cursor-not-allowed'
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-                    );
-                  })}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1608,6 +1836,14 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                         <th className="py-3 px-2 text-center">Ref Sub</th>
                         <th className="py-3 px-2 text-center">Ref Sem</th>
                         <th className="py-3 px-2 text-center">Prac Sub</th>
+                        {is8thSem && (
+                          <th
+                            className="py-3 px-2 text-center"
+                            title="Industrial Attachment included (mandatory for regular, optional for referred-only)"
+                          >
+                            IA
+                          </th>
+                        )}
                         <th className="py-3 px-2 text-center">Delay</th>
                         <th className="py-3 px-3">Result Note</th>
                         <th className="py-3 px-4 text-right">Auto Total (Tk)</th>
@@ -1752,6 +1988,31 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                                 className="w-14 h-8 px-1.5 text-center font-mono text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                               />
                             </td>
+                            {is8thSem && (
+                              <td className="py-3 px-2 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    draft.resultStatus === 'referred_only'
+                                      ? draft.includeIndustrialAttachment === true
+                                      : true
+                                  }
+                                  disabled={draft.resultStatus !== 'referred_only'}
+                                  aria-label={`Include Industrial Attachment for ${stu.name}`}
+                                  title={
+                                    draft.resultStatus === 'referred_only'
+                                      ? 'Toggle Industrial Attachment fee (যদি থাকে) for irregular student'
+                                      : 'Mandatory for regular 8th semester students'
+                                  }
+                                  onChange={e =>
+                                    updateStudentDraft(stu.id, {
+                                      includeIndustrialAttachment: e.target.checked,
+                                    })
+                                  }
+                                  className="w-4 h-4 accent-emerald-600 rounded border-slate-300 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                />
+                              </td>
+                            )}
                             <td className="py-3 px-2 text-center">
                               <input
                                 type="checkbox"
@@ -1794,8 +2055,8 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                                     })
                                   }
                                   className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
-                                  title="View 9-item fee breakdown"
-                                  aria-label={`View 9-item fee breakdown for ${stu.name}`}
+                                  title="View fee breakdown"
+                                  aria-label={`View fee breakdown for ${stu.name}`}
                                 >
                                   <Eye className="w-3.5 h-3.5" />
                                 </button>
@@ -1844,7 +2105,7 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
             <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
               <div>
                 <h3 id="fee-breakdown-modal-title" className="text-sm font-bold">
-                  9-Metric Fee Breakdown · {breakdownModalStudent.student.name}
+                  Fee Breakdown · {breakdownModalStudent.student.name}
                 </h3>
                 <p className="text-[11px] text-slate-300 font-mono mt-0.5">
                   Roll: {breakdownModalStudent.student.rollNumber} ·{' '}
@@ -1861,65 +2122,162 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
               </button>
             </div>
 
-            <div className="p-5 divide-y divide-slate-100 text-xs tabular-nums">
-              {[
-                {
-                  name: '1. Exam Fee (Regular)',
-                  detail:
-                    breakdownModalStudent.breakdown.examFeeAmount > 0
-                      ? 'Flat regular fee'
-                      : 'Not applicable (Referred-only)',
-                  amount: breakdownModalStudent.breakdown.examFeeAmount,
-                },
-                {
-                  name: '2. Referred Exam Fee',
-                  detail: `${breakdownModalStudent.draft.referredSubjectsCount} subject(s) × ৳${effectiveFeeConfig.referredExamFeePerSubject}`,
-                  amount: breakdownModalStudent.breakdown.referredExamFeeAmount,
-                },
-                {
-                  name: '3. Marksheet Fee (Regular)',
-                  detail:
-                    breakdownModalStudent.breakdown.marksheetRegularAmount > 0
-                      ? 'Flat regular marksheet'
-                      : 'Not applicable (Referred-only)',
-                  amount: breakdownModalStudent.breakdown.marksheetRegularAmount,
-                },
-                {
-                  name: '4. Marksheet Fee (Referred)',
-                  detail: `${breakdownModalStudent.draft.referredSemestersCount} semester(s) × ৳${effectiveFeeConfig.marksheetFeeReferredPerSemester}`,
-                  amount: breakdownModalStudent.breakdown.marksheetReferredAmount,
-                },
-                {
-                  name: '5. Center Fee (Regular)',
-                  detail:
-                    breakdownModalStudent.breakdown.centerRegularAmount > 0
-                      ? 'Flat regular center fee'
-                      : 'Not applicable (Referred-only)',
-                  amount: breakdownModalStudent.breakdown.centerRegularAmount,
-                },
-                {
-                  name: '6. Center Fee (Referred)',
-                  detail: `${breakdownModalStudent.draft.referredSemestersCount} semester(s) × ৳${effectiveFeeConfig.centerFeeReferredPerSemester}`,
-                  amount: breakdownModalStudent.breakdown.centerReferredAmount,
-                },
-                {
-                  name: '7. Practical Fee',
-                  detail: `${breakdownModalStudent.draft.practicalSubjectsCount} subject(s) × ৳${effectiveFeeConfig.practicalFeePerSubject}`,
-                  amount: breakdownModalStudent.breakdown.practicalFeeAmount,
-                },
-                {
-                  name: '8. Question Fee',
-                  detail: 'Flat per candidate',
-                  amount: breakdownModalStudent.breakdown.questionFeeAmount,
-                },
-                {
-                  name: '9. Delay Fee',
-                  detail: breakdownModalStudent.draft.applyDelayFee
-                    ? 'Applied (late submission)'
-                    : 'Not applied',
-                  amount: breakdownModalStudent.breakdown.delayFeeAmount,
-                },
-              ].map(item => (
+            <div className="p-5 divide-y divide-slate-100 text-xs tabular-nums max-h-[70vh] overflow-y-auto">
+              {(breakdownModalStudent.breakdown.isEighthSemester
+                ? [
+                    {
+                      name: '1. Exam Fee (Regular · Board)',
+                      detail:
+                        breakdownModalStudent.breakdown.examFeeAmount > 0
+                          ? 'Flat regular fee (Board share)'
+                          : 'Not applicable (Referred-only)',
+                      amount: breakdownModalStudent.breakdown.examFeeAmount,
+                    },
+                    {
+                      name: '2. Referred Exam Fee (Board)',
+                      detail:
+                        breakdownModalStudent.draft.resultStatus === 'referred_only'
+                          ? `max(৳${effectiveFeeConfig.examFee}, ${breakdownModalStudent.draft.referredSubjectsCount} × ৳${effectiveFeeConfig.referredExamFeePerSubject})`
+                          : `${breakdownModalStudent.draft.referredSubjectsCount} subject(s) × ৳${effectiveFeeConfig.referredExamFeePerSubject}`,
+                      amount: breakdownModalStudent.breakdown.referredExamFeeAmount,
+                    },
+                    {
+                      name: '3. Marksheet Fee (Board)',
+                      detail: `Regular ৳${breakdownModalStudent.breakdown.marksheetRegularAmount} + Referred ৳${breakdownModalStudent.breakdown.marksheetReferredAmount} (${breakdownModalStudent.draft.referredSemestersCount} sem × ৳${effectiveFeeConfig.marksheetFeeReferredPerSemester})`,
+                      amount:
+                        breakdownModalStudent.breakdown.marksheetRegularAmount +
+                        breakdownModalStudent.breakdown.marksheetReferredAmount,
+                    },
+                    {
+                      name: '4. Combined Academic Transcript Fee (Board)',
+                      detail:
+                        breakdownModalStudent.breakdown.academicTranscriptFeeAmount > 0
+                          ? 'Flat for regular 8th semester students (Board share)'
+                          : 'Not applicable (Referred-only)',
+                      amount: breakdownModalStudent.breakdown.academicTranscriptFeeAmount,
+                    },
+                    {
+                      name: '5. Certificate Fee (Board)',
+                      detail:
+                        breakdownModalStudent.breakdown.certificateFeeAmount > 0
+                          ? 'Flat for regular 8th semester students (Board share)'
+                          : 'Not applicable (Referred-only)',
+                      amount: breakdownModalStudent.breakdown.certificateFeeAmount,
+                    },
+                    {
+                      name: '6. Industrial Attachment Fee',
+                      detail:
+                        breakdownModalStudent.breakdown.industrialAttachmentTotalAmount > 0
+                          ? `Report Book ৳${breakdownModalStudent.breakdown.industrialAttachmentReportBookAmount} · Board ৳${breakdownModalStudent.breakdown.industrialAttachmentBoardAmount} · Institute ৳${breakdownModalStudent.breakdown.industrialAttachmentInstituteAmount}`
+                          : 'Excluded (not applicable)',
+                      amount: breakdownModalStudent.breakdown.industrialAttachmentTotalAmount,
+                    },
+                    {
+                      name: '7. 8th Sem IA Exam Center Fee',
+                      detail:
+                        breakdownModalStudent.breakdown.industrialAttachmentCenterTotalAmount > 0
+                          ? `Institute ৳${breakdownModalStudent.breakdown.industrialAttachmentCenterInstituteAmount} · Practical Center ৳${breakdownModalStudent.breakdown.industrialAttachmentCenterPracticalAmount}`
+                          : 'Excluded (not applicable)',
+                      amount: breakdownModalStudent.breakdown.industrialAttachmentCenterTotalAmount,
+                    },
+                    {
+                      name: '8. Referred Center Fee (1st–7th Sem)',
+                      detail:
+                        breakdownModalStudent.draft.resultStatus === 'referred_only'
+                          ? `max(৳${effectiveFeeConfig.centerFeeRegular}, ${breakdownModalStudent.draft.referredSemestersCount} × ৳${effectiveFeeConfig.centerFeeReferredPerSemester})`
+                          : `${breakdownModalStudent.draft.referredSemestersCount} semester(s) × ৳${effectiveFeeConfig.centerFeeReferredPerSemester}`,
+                      amount: breakdownModalStudent.breakdown.centerReferredAmount,
+                    },
+                    {
+                      name: '9. Practical Fee (1st–7th Sem · Center)',
+                      detail: `${breakdownModalStudent.draft.practicalSubjectsCount} subject(s) × ৳${effectiveFeeConfig.practicalFeePerSubject}`,
+                      amount: breakdownModalStudent.breakdown.practicalFeeAmount,
+                    },
+                    {
+                      name: '10. Question Management Fee',
+                      detail:
+                        breakdownModalStudent.breakdown.questionFeeAmount > 0
+                          ? 'Applies to candidates with 1st–7th referred exams'
+                          : 'Not applicable (clean regular 8th sem)',
+                      amount: breakdownModalStudent.breakdown.questionFeeAmount,
+                    },
+                    {
+                      name: '11. ICT Fee (Institute)',
+                      detail: 'Flat per candidate across all semesters',
+                      amount: breakdownModalStudent.breakdown.ictFeeAmount,
+                    },
+                    {
+                      name: '12. Delay Fee',
+                      detail: breakdownModalStudent.draft.applyDelayFee
+                        ? 'Applied (late submission)'
+                        : 'Not applied',
+                      amount: breakdownModalStudent.breakdown.delayFeeAmount,
+                    },
+                  ]
+                : [
+                    {
+                      name: '1. Exam Fee (Regular)',
+                      detail:
+                        breakdownModalStudent.breakdown.examFeeAmount > 0
+                          ? 'Flat regular fee'
+                          : 'Not applicable (Referred-only)',
+                      amount: breakdownModalStudent.breakdown.examFeeAmount,
+                    },
+                    {
+                      name: '2. Referred Exam Fee',
+                      detail: `${breakdownModalStudent.draft.referredSubjectsCount} subject(s) × ৳${effectiveFeeConfig.referredExamFeePerSubject}`,
+                      amount: breakdownModalStudent.breakdown.referredExamFeeAmount,
+                    },
+                    {
+                      name: '3. Marksheet Fee (Regular)',
+                      detail:
+                        breakdownModalStudent.breakdown.marksheetRegularAmount > 0
+                          ? 'Flat regular marksheet'
+                          : 'Not applicable (Referred-only)',
+                      amount: breakdownModalStudent.breakdown.marksheetRegularAmount,
+                    },
+                    {
+                      name: '4. Marksheet Fee (Referred)',
+                      detail: `${breakdownModalStudent.draft.referredSemestersCount} semester(s) × ৳${effectiveFeeConfig.marksheetFeeReferredPerSemester}`,
+                      amount: breakdownModalStudent.breakdown.marksheetReferredAmount,
+                    },
+                    {
+                      name: '5. Center Fee (Regular)',
+                      detail:
+                        breakdownModalStudent.breakdown.centerRegularAmount > 0
+                          ? 'Flat regular center fee'
+                          : 'Not applicable (Referred-only)',
+                      amount: breakdownModalStudent.breakdown.centerRegularAmount,
+                    },
+                    {
+                      name: '6. Center Fee (Referred)',
+                      detail: `${breakdownModalStudent.draft.referredSemestersCount} semester(s) × ৳${effectiveFeeConfig.centerFeeReferredPerSemester}`,
+                      amount: breakdownModalStudent.breakdown.centerReferredAmount,
+                    },
+                    {
+                      name: '7. Practical Fee',
+                      detail: `${breakdownModalStudent.draft.practicalSubjectsCount} subject(s) × ৳${effectiveFeeConfig.practicalFeePerSubject}`,
+                      amount: breakdownModalStudent.breakdown.practicalFeeAmount,
+                    },
+                    {
+                      name: '8. Question Fee',
+                      detail: 'Flat per candidate',
+                      amount: breakdownModalStudent.breakdown.questionFeeAmount,
+                    },
+                    {
+                      name: '9. ICT Fee (Institute)',
+                      detail: 'Flat per candidate across all semesters',
+                      amount: breakdownModalStudent.breakdown.ictFeeAmount,
+                    },
+                    {
+                      name: '10. Delay Fee',
+                      detail: breakdownModalStudent.draft.applyDelayFee
+                        ? 'Applied (late submission)'
+                        : 'Not applied',
+                      amount: breakdownModalStudent.breakdown.delayFeeAmount,
+                    },
+                  ]
+              ).map(item => (
                 <div
                   key={item.name}
                   className="py-2.5 flex items-center justify-between gap-4"
@@ -1937,6 +2295,35 @@ export const FormFillupManager: React.FC<{ initialClassId?: string }> = ({ initi
                   </span>
                 </div>
               ))}
+
+              {breakdownModalStudent.breakdown.isEighthSemester && (
+                <div className="py-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-slate-50/70 -mx-5 px-5">
+                  <div>
+                    <span className="text-slate-500 block">Board Share</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      ৳ {breakdownModalStudent.breakdown.boardShareTk.toLocaleString()}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Institute Share</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      ৳ {breakdownModalStudent.breakdown.instituteShareTk.toLocaleString()}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Report Book</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      ৳ {breakdownModalStudent.breakdown.reportBookShareTk.toLocaleString()}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Center Share</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      ৳ {breakdownModalStudent.breakdown.centerShareTk.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="pt-3.5 mt-1 flex items-center justify-between">
                 <span className="text-sm font-bold text-slate-900">

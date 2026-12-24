@@ -455,7 +455,11 @@ service cloud.firestore {
           'id', 'semester', 'classId', 'examFee', 'referredExamFeePerSubject',
           'marksheetFeeRegular', 'marksheetFeeReferredPerSemester',
           'centerFeeRegular', 'centerFeeReferredPerSemester',
-          'practicalFeePerSubject', 'questionFee', 'delayFee', 'updatedAt', 'updatedBy'
+          'practicalFeePerSubject', 'questionFee', 'delayFee', 'ictFee',
+          'academicTranscriptFee', 'certificateFee',
+          'industrialAttachmentReportBookFee', 'industrialAttachmentBoardFee', 'industrialAttachmentInstituteFee',
+          'industrialAttachmentCenterInstituteFee', 'industrialAttachmentCenterPracticalFee',
+          'updatedAt', 'updatedBy'
         ])
         && (!('id' in data) || data.id == configId)
         && isNonEmptyStr(data.semester, 32)
@@ -469,6 +473,14 @@ service cloud.firestore {
         && data.practicalFeePerSubject is number && data.practicalFeePerSubject >= 0 && data.practicalFeePerSubject <= 100000
         && data.questionFee is number && data.questionFee >= 0 && data.questionFee <= 100000
         && data.delayFee is number && data.delayFee >= 0 && data.delayFee <= 100000
+        && isOptNumRange(data, 'ictFee', 0, 100000)
+        && isOptNumRange(data, 'academicTranscriptFee', 0, 100000)
+        && isOptNumRange(data, 'certificateFee', 0, 100000)
+        && isOptNumRange(data, 'industrialAttachmentReportBookFee', 0, 100000)
+        && isOptNumRange(data, 'industrialAttachmentBoardFee', 0, 100000)
+        && isOptNumRange(data, 'industrialAttachmentInstituteFee', 0, 100000)
+        && isOptNumRange(data, 'industrialAttachmentCenterInstituteFee', 0, 100000)
+        && isOptNumRange(data, 'industrialAttachmentCenterPracticalFee', 0, 100000)
         && isOptStr(data, 'updatedAt', 64)
         && isOptStr(data, 'updatedBy', 160);
     }
@@ -480,7 +492,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'semester', 'classId', 'studentId', 'resultStatus',
           'referredSubjectsCount', 'referredSemestersCount', 'practicalSubjectsCount',
-          'applyDelayFee', 'resultSummaryNote', 'calculatedAmountTk',
+          'applyDelayFee', 'includeIndustrialAttachment', 'resultSummaryNote', 'calculatedAmountTk',
           'paymentStatus', 'updatedAt', 'updatedBy'
         ])
         && (!('id' in data) || data.id == recordId)
@@ -492,6 +504,7 @@ service cloud.firestore {
         && isOptNumRange(data, 'referredSemestersCount', 0, 12)
         && isOptNumRange(data, 'practicalSubjectsCount', 0, 30)
         && isOptBool(data, 'applyDelayFee')
+        && isOptBool(data, 'includeIndustrialAttachment')
         && isOptStr(data, 'resultSummaryNote', 200)
         && data.calculatedAmountTk is number && data.calculatedAmountTk >= 0 && data.calculatedAmountTk <= 1000000
         && data.paymentStatus in ['pending', 'verified', 'paid', 'submitted']

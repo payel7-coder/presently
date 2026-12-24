@@ -216,6 +216,7 @@ test('buildStudentProfileDossier computes subject attendance, coursework avg, an
     practicalFeePerSubject: 100,
     questionFee: 100,
     delayFee: 200,
+    ictFee: 0,
     updatedAt: '2026-11-15',
   };
 

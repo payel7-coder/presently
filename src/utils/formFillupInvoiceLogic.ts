@@ -8,6 +8,9 @@ import {
 } from '../types/attendance';
 import {
   calculateStudentFormFillupFee,
+  getResolved8thSemesterRates,
+  getResolvedIctFee,
+  isEighthSemester,
   normalizeResultInput,
   StudentResultInput,
 } from './formFillupLogic';
@@ -30,7 +33,12 @@ export interface InvoiceLineMetric {
     | 'examFee'
     | 'marksheetRegular'
     | 'marksheetReferred'
+    | 'academicTranscript'
+    | 'certificate'
+    | 'industrialAttachment'
+    | 'industrialAttachmentCenter'
     | 'questionFee'
+    | 'ictFee'
     | 'referredExamFee'
     | 'delayFee'
     | 'centerRegular'
@@ -44,6 +52,7 @@ export interface InvoiceLineMetric {
   totalTk: number;
   boardShareTk: number;
   instituteShareTk: number;
+  otherShareTk?: number;
 }
 
 export interface FormFillupInvoiceData {
@@ -51,6 +60,7 @@ export interface FormFillupInvoiceData {
   departmentName: string;
   instituteName: string;
   semester: string;
+  isEighthSemester: boolean;
   examSession: string;
   subtitleLine: string;
   statementTitle: string;
@@ -60,11 +70,17 @@ export interface FormFillupInvoiceData {
   includedStudentCount: number;
   regularCandidateCount: number;
   referredOnlyCandidateCount: number;
+  industrialAttachmentCount: number;
   rows: {
     examFee: InvoiceLineMetric;
     marksheetRegular: InvoiceLineMetric;
     marksheetReferred: InvoiceLineMetric;
+    academicTranscript: InvoiceLineMetric;
+    certificate: InvoiceLineMetric;
+    industrialAttachment: InvoiceLineMetric;
+    industrialAttachmentCenter: InvoiceLineMetric;
     questionFee: InvoiceLineMetric;
+    ictFee: InvoiceLineMetric;
     referredExamFee: InvoiceLineMetric;
     delayFee: InvoiceLineMetric;
     centerRegular: InvoiceLineMetric;
@@ -74,6 +90,8 @@ export interface FormFillupInvoiceData {
   grandTotalTk: number;
   boardTotalTk: number;
   instituteTotalTk: number;
+  reportBookTotalTk: number;
+  centerTotalTk: number;
 }
 
 export const DEFAULT_INVOICE_INSTITUTE_NAME =
@@ -150,17 +168,33 @@ export function buildFormFillupInvoiceSummary(params: {
     return status === 'paid' || status === 'submitted';
   });
 
+  const is8th = isEighthSemester(classGroup.semester);
+  const r8 = getResolved8thSemesterRates(feeConfig);
+
   let regularCandidateCount = 0;
   let referredOnlyCandidateCount = 0;
+  let industrialAttachmentCount = 0;
   let totalReferredSubjectsCount = 0;
   let totalReferredSemestersCount = 0;
   let totalPracticalSubjectsCount = 0;
   let delayFeeCount = 0;
+  let questionFeeCount = 0;
+  let ictFeeCount = 0;
 
   let examFeeTotal = 0;
   let marksheetRegularTotal = 0;
   let marksheetReferredTotal = 0;
+  let transcriptTotal = 0;
+  let certificateTotal = 0;
+  let iaTotal = 0;
+  let iaBoardTotal = 0;
+  let iaInstituteTotal = 0;
+  let iaReportBookTotal = 0;
+  let iaCenterTotal = 0;
+  let iaCenterInstituteTotal = 0;
+  let iaCenterPracticalTotal = 0;
   let questionFeeTotal = 0;
+  let ictFeeTotal = 0;
   let referredExamFeeTotal = 0;
   let delayFeeTotal = 0;
   let centerRegularTotal = 0;
@@ -178,12 +212,15 @@ export function buildFormFillupInvoiceSummary(params: {
           referredSemestersCount: rec.referredSemestersCount,
           practicalSubjectsCount: rec.practicalSubjectsCount,
           applyDelayFee: rec.applyDelayFee,
+          ...(typeof rec.includeIndustrialAttachment === 'boolean'
+            ? { includeIndustrialAttachment: rec.includeIndustrialAttachment }
+            : {}),
         }
       : {
           resultStatus: 'regular',
           referredSubjectsCount: 0,
           referredSemestersCount: 0,
-          practicalSubjectsCount: defaultPracticalCount,
+          practicalSubjectsCount: is8th ? 0 : defaultPracticalCount,
           applyDelayFee: false,
         };
 
@@ -199,11 +236,23 @@ export function buildFormFillupInvoiceSummary(params: {
       referredOnlyCandidateCount += 1;
     }
 
+    if (breakdown.industrialAttachmentTotalAmount > 0) {
+      industrialAttachmentCount += 1;
+    }
+    if (breakdown.questionFeeAmount > 0) {
+      questionFeeCount += 1;
+    }
+    if (breakdown.ictFeeAmount > 0) {
+      ictFeeCount += 1;
+    }
+
     totalReferredSubjectsCount += normalized.referredSubjectsCount;
     totalReferredSemestersCount += normalized.referredSemestersCount;
-    totalPracticalSubjectsCount += normalized.practicalSubjectsCount;
-    if (normalized.practicalSubjectsCount > 0) {
-      nonZeroPracticalCounts.add(normalized.practicalSubjectsCount);
+    if (!is8th || normalized.resultStatus !== 'regular') {
+      totalPracticalSubjectsCount += normalized.practicalSubjectsCount;
+      if (normalized.practicalSubjectsCount > 0) {
+        nonZeroPracticalCounts.add(normalized.practicalSubjectsCount);
+      }
     }
     if (normalized.applyDelayFee) {
       delayFeeCount += 1;
@@ -212,7 +261,17 @@ export function buildFormFillupInvoiceSummary(params: {
     examFeeTotal += breakdown.examFeeAmount;
     marksheetRegularTotal += breakdown.marksheetRegularAmount;
     marksheetReferredTotal += breakdown.marksheetReferredAmount;
+    transcriptTotal += breakdown.academicTranscriptFeeAmount;
+    certificateTotal += breakdown.certificateFeeAmount;
+    iaTotal += breakdown.industrialAttachmentTotalAmount;
+    iaBoardTotal += breakdown.industrialAttachmentBoardAmount;
+    iaInstituteTotal += breakdown.industrialAttachmentInstituteAmount;
+    iaReportBookTotal += breakdown.industrialAttachmentReportBookAmount;
+    iaCenterTotal += breakdown.industrialAttachmentCenterTotalAmount;
+    iaCenterInstituteTotal += breakdown.industrialAttachmentCenterInstituteAmount;
+    iaCenterPracticalTotal += breakdown.industrialAttachmentCenterPracticalAmount;
     questionFeeTotal += breakdown.questionFeeAmount;
+    ictFeeTotal += breakdown.ictFeeAmount;
     referredExamFeeTotal += breakdown.referredExamFeeAmount;
     delayFeeTotal += breakdown.delayFeeAmount;
     centerRegularTotal += breakdown.centerRegularAmount;
@@ -224,11 +283,18 @@ export function buildFormFillupInvoiceSummary(params: {
   const marksheetRegRate = Math.max(0, Number(feeConfig.marksheetFeeRegular) || 0);
   const marksheetRefRate = Math.max(0, Number(feeConfig.marksheetFeeReferredPerSemester) || 0);
   const questionRate = Math.max(0, Number(feeConfig.questionFee) || 0);
+  const ictRate = getResolvedIctFee(feeConfig);
   const refExamRate = Math.max(0, Number(feeConfig.referredExamFeePerSubject) || 0);
   const delayRate = Math.max(0, Number(feeConfig.delayFee) || 0);
   const centerRegRate = Math.max(0, Number(feeConfig.centerFeeRegular) || 0);
   const centerRefRate = Math.max(0, Number(feeConfig.centerFeeReferredPerSemester) || 0);
   const practicalRate = Math.max(0, Number(feeConfig.practicalFeePerSubject) || 0);
+  const iaRate =
+    r8.industrialAttachmentReportBookFee +
+    r8.industrialAttachmentBoardFee +
+    r8.industrialAttachmentInstituteFee;
+  const iaCenterRate =
+    r8.industrialAttachmentCenterInstituteFee + r8.industrialAttachmentCenterPracticalFee;
 
   const uniformPracticalCount =
     nonZeroPracticalCounts.size === 1 ? Array.from(nonZeroPracticalCounts)[0] : null;
@@ -273,15 +339,69 @@ export function buildFormFillupInvoiceSummary(params: {
       boardShareTk: marksheetReferredTotal,
       instituteShareTk: 0,
     },
+    academicTranscript: {
+      id: 'academicTranscript',
+      banglaLabel: 'সমন্বিত একাডেমিক ট্রান্সক্রিপ্ট ফি',
+      rate: r8.academicTranscriptFee,
+      rateDisplay: `${r8.academicTranscriptFee}`,
+      count: is8th ? regularCandidateCount : 0,
+      totalTk: transcriptTotal,
+      boardShareTk: transcriptTotal,
+      instituteShareTk: 0,
+    },
+    certificate: {
+      id: 'certificate',
+      banglaLabel: 'সনদ ফি',
+      rate: r8.certificateFee,
+      rateDisplay: `${r8.certificateFee}`,
+      count: is8th ? regularCandidateCount : 0,
+      totalTk: certificateTotal,
+      boardShareTk: certificateTotal,
+      instituteShareTk: 0,
+    },
+    industrialAttachment: {
+      id: 'industrialAttachment',
+      banglaLabel: 'ইন্ডাস্ট্রিয়াল এটাচমেন্ট ফি',
+      subLabel: `বই ${r8.industrialAttachmentReportBookFee} · বোর্ড ${r8.industrialAttachmentBoardFee} · প্রতি. ${r8.industrialAttachmentInstituteFee}`,
+      rate: iaRate,
+      rateDisplay: `${iaRate}`,
+      count: is8th ? industrialAttachmentCount : 0,
+      totalTk: iaTotal,
+      boardShareTk: iaBoardTotal,
+      instituteShareTk: iaInstituteTotal,
+      otherShareTk: iaReportBookTotal,
+    },
+    industrialAttachmentCenter: {
+      id: 'industrialAttachmentCenter',
+      banglaLabel: 'ইন্ডাস্ট্রিয়াল এটাচমেন্ট কেন্দ্র ফি',
+      subLabel: `প্রতি. ${r8.industrialAttachmentCenterInstituteFee} · কেন্দ্র ${r8.industrialAttachmentCenterPracticalFee}`,
+      rate: iaCenterRate,
+      rateDisplay: `${iaCenterRate}`,
+      count: is8th ? industrialAttachmentCount : 0,
+      totalTk: iaCenterTotal,
+      boardShareTk: 0,
+      instituteShareTk: iaCenterInstituteTotal,
+      otherShareTk: iaCenterPracticalTotal,
+    },
     questionFee: {
       id: 'questionFee',
       banglaLabel: 'প্রশ্ন পত্র বাবদ',
       rate: questionRate,
       rateDisplay: `${questionRate}`,
-      count: scopedStudents.length,
+      count: is8th ? questionFeeCount : scopedStudents.length,
       totalTk: questionFeeTotal,
       boardShareTk: 0,
       instituteShareTk: questionFeeTotal,
+    },
+    ictFee: {
+      id: 'ictFee',
+      banglaLabel: 'আইসিটি ফি',
+      rate: ictRate,
+      rateDisplay: `${ictRate}`,
+      count: ictFeeCount,
+      totalTk: ictFeeTotal,
+      boardShareTk: 0,
+      instituteShareTk: ictFeeTotal,
     },
     referredExamFee: {
       id: 'referredExamFee',
@@ -309,10 +429,10 @@ export function buildFormFillupInvoiceSummary(params: {
       subLabel: 'নিয়মিত',
       rate: centerRegRate,
       rateDisplay: `${centerRegRate}`,
-      count: regularCandidateCount,
+      count: is8th ? 0 : regularCandidateCount,
       totalTk: centerRegularTotal,
       boardShareTk: 0,
-      instituteShareTk: centerRegularTotal,
+      instituteShareTk: is8th ? 0 : centerRegularTotal,
     },
     centerReferred: {
       id: 'centerReferred',
@@ -323,7 +443,8 @@ export function buildFormFillupInvoiceSummary(params: {
       count: totalReferredSemestersCount,
       totalTk: centerReferredTotal,
       boardShareTk: 0,
-      instituteShareTk: centerReferredTotal,
+      instituteShareTk: is8th ? 0 : centerReferredTotal,
+      otherShareTk: is8th ? centerReferredTotal : 0,
     },
     practicalFee: {
       id: 'practicalFee',
@@ -333,31 +454,52 @@ export function buildFormFillupInvoiceSummary(params: {
       count: totalPracticalSubjectsCount,
       totalTk: practicalFeeTotal,
       boardShareTk: 0,
-      instituteShareTk: practicalFeeTotal,
+      instituteShareTk: is8th ? 0 : practicalFeeTotal,
+      otherShareTk: is8th ? practicalFeeTotal : 0,
     },
   };
 
-  const orderedRows = [
-    rows.examFee,
-    rows.marksheetRegular,
-    rows.marksheetReferred,
-    rows.questionFee,
-    rows.referredExamFee,
-    rows.delayFee,
-    rows.centerRegular,
-    rows.centerReferred,
-    rows.practicalFee,
-  ];
+  const orderedRows = is8th
+    ? [
+        rows.examFee,
+        rows.marksheetRegular,
+        rows.marksheetReferred,
+        rows.academicTranscript,
+        rows.certificate,
+        rows.industrialAttachment,
+        rows.industrialAttachmentCenter,
+        rows.centerReferred,
+        rows.practicalFee,
+        rows.questionFee,
+        rows.ictFee,
+        rows.referredExamFee,
+        rows.delayFee,
+      ]
+    : [
+        rows.examFee,
+        rows.marksheetRegular,
+        rows.marksheetReferred,
+        rows.questionFee,
+        rows.ictFee,
+        rows.referredExamFee,
+        rows.delayFee,
+        rows.centerRegular,
+        rows.centerReferred,
+        rows.practicalFee,
+      ];
 
   const grandTotalTk = orderedRows.reduce((sum, r) => sum + r.totalTk, 0);
   const boardTotalTk = orderedRows.reduce((sum, r) => sum + r.boardShareTk, 0);
   const instituteTotalTk = orderedRows.reduce((sum, r) => sum + r.instituteShareTk, 0);
+  const reportBookTotalTk = is8th ? iaReportBookTotal : 0;
+  const centerTotalTk = is8th ? iaCenterPracticalTotal + centerReferredTotal + practicalFeeTotal : 0;
 
   return {
     instituteEnglishName: PDF_INSTITUTE_NAME,
     departmentName: PDF_DEPARTMENT_NAME,
     instituteName,
     semester: classGroup.semester,
+    isEighthSemester: is8th,
     examSession,
     subtitleLine: `${classGroup.semester} পর্বের, পর্ব সমাপনী পরীক্ষা ${examSession}`,
     statementTitle: DEFAULT_INVOICE_STATEMENT_TITLE,
@@ -367,9 +509,12 @@ export function buildFormFillupInvoiceSummary(params: {
     includedStudentCount: scopedStudents.length,
     regularCandidateCount,
     referredOnlyCandidateCount,
+    industrialAttachmentCount,
     rows,
     grandTotalTk,
     boardTotalTk,
     instituteTotalTk,
+    reportBookTotalTk,
+    centerTotalTk,
   };
 }

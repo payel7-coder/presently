@@ -136,7 +136,7 @@ export async function renderFormFillupInvoiceCanvas(
   const headerTopH = 74;
   const headerSubH = 70;
   const headerTotalH = headerTopH + headerSubH; // 144
-  const rowH = 96;
+  const rowH = invoice.isEighthSemester ? 76 : 90;
 
   // Draw Table Header
   ctx.strokeStyle = strokeColor;
@@ -221,15 +221,15 @@ export async function renderFormFillupInvoiceCanvas(
 
   // 1. পরীক্ষার ফি (1 row)
   ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['পরীক্ষার ফি'], colX[0], y, mergedLabelW, rowH, 32);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['পরীক্ষার ফি'], colX[0], y, mergedLabelW, rowH, 28);
   drawMetricRowCells(ctx, invoice.rows.examFee, colX, colW, y, rowH, strokeColor);
   y += rowH;
 
   // 2. নম্বরপত্র ফি (2 sub-rows: Regular + Referred)
   ctx.strokeRect(colX[0], y, mergedLabelW, rowH * 2);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['নম্বরপত্র ফি'], colX[0], y, mergedLabelW, rowH * 2, 32);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['নম্বরপত্র ফি'], colX[0], y, mergedLabelW, rowH * 2, 28);
   drawMetricRowCells(ctx, invoice.rows.marksheetRegular, colX, colW, y, rowH, strokeColor);
   drawMetricRowCells(
     ctx,
@@ -242,47 +242,108 @@ export async function renderFormFillupInvoiceCanvas(
   );
   y += rowH * 2;
 
-  // 3. প্রশ্ন পত্র বাবদ (1 row)
+  if (invoice.isEighthSemester) {
+    // 3. সমন্বিত একাডেমিক ট্রান্সক্রিপ্ট ফি
+    ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
+    ctx.font = `600 20px ${FONT_STACK}`;
+    drawCenteredLines(ctx, ['সমন্বিত একাডেমিক ট্রান্সক্রিপ্ট ফি'], colX[0], y, mergedLabelW, rowH, 24);
+    drawMetricRowCells(ctx, invoice.rows.academicTranscript, colX, colW, y, rowH, strokeColor);
+    y += rowH;
+
+    // 4. সনদ ফি
+    ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
+    ctx.font = `600 23px ${FONT_STACK}`;
+    drawCenteredLines(ctx, ['সনদ ফি'], colX[0], y, mergedLabelW, rowH, 26);
+    drawMetricRowCells(ctx, invoice.rows.certificate, colX, colW, y, rowH, strokeColor);
+    y += rowH;
+
+    // 5. ইন্ডাস্ট্রিয়াল এটাচমেন্ট ফি
+    ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
+    ctx.font = `600 20px ${FONT_STACK}`;
+    drawCenteredLines(
+      ctx,
+      ['ইন্ডাস্ট্রিয়াল এটাচমেন্ট ফি', invoice.rows.industrialAttachment.subLabel || ''],
+      colX[0],
+      y,
+      mergedLabelW,
+      rowH,
+      24
+    );
+    drawMetricRowCells(ctx, invoice.rows.industrialAttachment, colX, colW, y, rowH, strokeColor);
+    y += rowH;
+
+    // 6. ইন্ডাস্ট্রিয়াল এটাচমেন্ট কেন্দ্র ফি
+    ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
+    ctx.font = `600 20px ${FONT_STACK}`;
+    drawCenteredLines(
+      ctx,
+      ['ইন্ডাস্ট্রিয়াল এটাচমেন্ট কেন্দ্র ফি', invoice.rows.industrialAttachmentCenter.subLabel || ''],
+      colX[0],
+      y,
+      mergedLabelW,
+      rowH,
+      24
+    );
+    drawMetricRowCells(ctx, invoice.rows.industrialAttachmentCenter, colX, colW, y, rowH, strokeColor);
+    y += rowH;
+  }
+
+  // প্রশ্ন পত্র বাবদ (1 row)
   ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['প্রশ্ন পত্র বাবদ'], colX[0], y, mergedLabelW, rowH, 32);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['প্রশ্ন পত্র বাবদ'], colX[0], y, mergedLabelW, rowH, 28);
   drawMetricRowCells(ctx, invoice.rows.questionFee, colX, colW, y, rowH, strokeColor);
   y += rowH;
 
-  // 4. রেফার্ড পরীক্ষার ফি (1 row)
+  // আইসিটি ফি (1 row)
   ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['রেফার্ড পরীক্ষার ফি'], colX[0], y, mergedLabelW, rowH, 32);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['আইসিটি ফি'], colX[0], y, mergedLabelW, rowH, 28);
+  drawMetricRowCells(ctx, invoice.rows.ictFee, colX, colW, y, rowH, strokeColor);
+  y += rowH;
+
+  // রেফার্ড পরীক্ষার ফি (1 row)
+  ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['রেফার্ড পরীক্ষার ফি'], colX[0], y, mergedLabelW, rowH, 28);
   drawMetricRowCells(ctx, invoice.rows.referredExamFee, colX, colW, y, rowH, strokeColor);
   y += rowH;
 
-  // 5. বিলম্ব ফি (1 row)
+  // বিলম্ব ফি (1 row)
   ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['বিলম্ব ফি'], colX[0], y, mergedLabelW, rowH, 32);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['বিলম্ব ফি'], colX[0], y, mergedLabelW, rowH, 28);
   drawMetricRowCells(ctx, invoice.rows.delayFee, colX, colW, y, rowH, strokeColor);
   y += rowH;
 
-  // 6. কেন্দ্র ফি (2 sub-rows: Regular + Referred)
-  ctx.strokeRect(colX[0], y, mergedLabelW, rowH * 2);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['কেন্দ্র ফি'], colX[0], y, mergedLabelW, rowH * 2, 32);
-  drawMetricRowCells(ctx, invoice.rows.centerRegular, colX, colW, y, rowH, strokeColor);
-  drawMetricRowCells(
-    ctx,
-    invoice.rows.centerReferred,
-    colX,
-    colW,
-    y + rowH,
-    rowH,
-    strokeColor
-  );
-  y += rowH * 2;
+  // কেন্দ্র ফি (2 sub-rows for 1st-7th, or 1 referred row for 8th)
+  if (invoice.isEighthSemester) {
+    ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
+    ctx.font = `600 22px ${FONT_STACK}`;
+    drawCenteredLines(ctx, ['কেন্দ্র ফি (রেফার্ড)'], colX[0], y, mergedLabelW, rowH, 26);
+    drawMetricRowCells(ctx, invoice.rows.centerReferred, colX, colW, y, rowH, strokeColor);
+    y += rowH;
+  } else {
+    ctx.strokeRect(colX[0], y, mergedLabelW, rowH * 2);
+    ctx.font = `600 27px ${FONT_STACK}`;
+    drawCenteredLines(ctx, ['কেন্দ্র ফি'], colX[0], y, mergedLabelW, rowH * 2, 32);
+    drawMetricRowCells(ctx, invoice.rows.centerRegular, colX, colW, y, rowH, strokeColor);
+    drawMetricRowCells(
+      ctx,
+      invoice.rows.centerReferred,
+      colX,
+      colW,
+      y + rowH,
+      rowH,
+      strokeColor
+    );
+    y += rowH * 2;
+  }
 
-  // 7. ব্যবহারিক ফি (1 row)
+  // ব্যবহারিক ফি (1 row)
   ctx.strokeRect(colX[0], y, mergedLabelW, rowH);
-  ctx.font = `600 27px ${FONT_STACK}`;
-  drawCenteredLines(ctx, ['ব্যবহারিক ফি'], colX[0], y, mergedLabelW, rowH, 32);
+  ctx.font = `600 ${invoice.isEighthSemester ? 23 : 27}px ${FONT_STACK}`;
+  drawCenteredLines(ctx, ['ব্যবহারিক ফি'], colX[0], y, mergedLabelW, rowH, 28);
   drawMetricRowCells(ctx, invoice.rows.practicalFee, colX, colW, y, rowH, strokeColor);
   y += rowH;
 
@@ -302,6 +363,20 @@ export async function renderFormFillupInvoiceCanvas(
   ctx.fillText(String(invoice.boardTotalTk), colX[5] + colW[5] / 2, footerCenterY);
   ctx.fillText(String(invoice.instituteTotalTk), colX[6] + colW[6] / 2, footerCenterY);
   y += footerH;
+
+  if (invoice.isEighthSemester && (invoice.reportBookTotalTk > 0 || invoice.centerTotalTk > 0)) {
+    ctx.fillStyle = '#404040';
+    ctx.font = `500 21px ${FONT_STACK}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      `অতিরিক্ত অংশ: প্রতিবেদন বই = ${invoice.reportBookTotalTk} টাকা · ব্যবহারিক কেন্দ্র = ${invoice.centerTotalTk} টাকা (সর্বমোট = বোর্ড ${invoice.boardTotalTk} + প্রতিষ্ঠান ${invoice.instituteTotalTk} + বই ${invoice.reportBookTotalTk} + কেন্দ্র ${invoice.centerTotalTk})`,
+      marginX,
+      y + 42,
+      tableWidth
+    );
+    ctx.textAlign = 'center';
+    y += 56;
+  }
 
   if (includeSignatures) {
     const sigY = Math.max(y + 240, 1980);

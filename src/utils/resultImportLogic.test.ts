@@ -23,6 +23,7 @@ const feeConfig: FormFillupFeeConfig = {
   practicalFeePerSubject: 100,
   questionFee: 100,
   delayFee: 200,
+  ictFee: 0,
   updatedAt: '2026-11-17T00:00:00Z',
 };
 

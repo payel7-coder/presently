@@ -459,7 +459,55 @@ export const FormFillupInvoiceModal: React.FC<FormFillupInvoiceModalProps> = ({
                     </tr>
                     <tr>{renderMetricCells(invoice.rows.marksheetReferred)}</tr>
 
-                    {/* 3. প্রশ্ন পত্র বাবদ */}
+                    {/* 3. 8th Semester Official Notice Fees */}
+                    {invoice.isEighthSemester && (
+                      <>
+                        <tr>
+                          <td
+                            colSpan={2}
+                            className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900"
+                          >
+                            সমন্বিত একাডেমিক ট্রান্সক্রিপ্ট ফি
+                          </td>
+                          {renderMetricCells(invoice.rows.academicTranscript)}
+                        </tr>
+                        <tr>
+                          <td
+                            colSpan={2}
+                            className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900"
+                          >
+                            সনদ ফি
+                          </td>
+                          {renderMetricCells(invoice.rows.certificate)}
+                        </tr>
+                        <tr>
+                          <td
+                            colSpan={2}
+                            className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900"
+                          >
+                            <div>ইন্ডাস্ট্রিয়াল এটাচমেন্ট ফি</div>
+                            <div className="text-[10px] font-normal text-slate-500 mt-0.5">
+                              {invoice.rows.industrialAttachment.subLabel}
+                            </div>
+                          </td>
+                          {renderMetricCells(invoice.rows.industrialAttachment)}
+                        </tr>
+                        <tr>
+                          <td
+                            colSpan={2}
+                            className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900"
+                          >
+                            <div>ইন্ডাস্ট্রিয়াল এটাচমেন্ট কেন্দ্র ফি</div>
+                            <div className="text-[10px] font-normal text-slate-500 mt-0.5">
+                              {invoice.rows.industrialAttachmentCenter.subLabel}
+                            </div>
+                          </td>
+                          {renderMetricCells(invoice.rows.industrialAttachmentCenter)}
+                        </tr>
+                      </>
+                    )}
+
+                    {/* প্রশ্ন পত্র বাবদ */}
                     <tr>
                       <td
                         colSpan={2}
@@ -470,7 +518,18 @@ export const FormFillupInvoiceModal: React.FC<FormFillupInvoiceModalProps> = ({
                       {renderMetricCells(invoice.rows.questionFee)}
                     </tr>
 
-                    {/* 4. রেফার্ড পরীক্ষার ফি */}
+                    {/* আইসিটি ফি */}
+                    <tr>
+                      <td
+                        colSpan={2}
+                        className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900"
+                      >
+                        আইসিটি ফি
+                      </td>
+                      {renderMetricCells(invoice.rows.ictFee)}
+                    </tr>
+
+                    {/* রেফার্ড পরীক্ষার ফি */}
                     <tr>
                       <td
                         colSpan={2}
@@ -481,7 +540,7 @@ export const FormFillupInvoiceModal: React.FC<FormFillupInvoiceModalProps> = ({
                       {renderMetricCells(invoice.rows.referredExamFee)}
                     </tr>
 
-                    {/* 5. বিলম্ব ফি */}
+                    {/* বিলম্ব ফি */}
                     <tr>
                       <td
                         colSpan={2}
@@ -492,23 +551,37 @@ export const FormFillupInvoiceModal: React.FC<FormFillupInvoiceModalProps> = ({
                       {renderMetricCells(invoice.rows.delayFee)}
                     </tr>
 
-                    {/* 6. কেন্দ্র ফি (Two Parts: Regular & Referred) */}
-                    <tr>
-                      <td
-                        colSpan={2}
-                        rowSpan={2}
-                        className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900 align-middle"
-                      >
-                        <div>কেন্দ্র ফি</div>
-                        <div className="text-[10px] font-normal text-slate-500 mt-0.5">
-                          নিয়মিত / রেফার্ড
-                        </div>
-                      </td>
-                      {renderMetricCells(invoice.rows.centerRegular)}
-                    </tr>
-                    <tr>{renderMetricCells(invoice.rows.centerReferred)}</tr>
+                    {/* কেন্দ্র ফি */}
+                    {invoice.isEighthSemester ? (
+                      <tr>
+                        <td
+                          colSpan={2}
+                          className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900"
+                        >
+                          কেন্দ্র ফি (রেফার্ড)
+                        </td>
+                        {renderMetricCells(invoice.rows.centerReferred)}
+                      </tr>
+                    ) : (
+                      <>
+                        <tr>
+                          <td
+                            colSpan={2}
+                            rowSpan={2}
+                            className="border border-slate-800 px-2.5 py-1.5 text-center font-semibold text-slate-900 align-middle"
+                          >
+                            <div>কেন্দ্র ফি</div>
+                            <div className="text-[10px] font-normal text-slate-500 mt-0.5">
+                              নিয়মিত / রেফার্ড
+                            </div>
+                          </td>
+                          {renderMetricCells(invoice.rows.centerRegular)}
+                        </tr>
+                        <tr>{renderMetricCells(invoice.rows.centerReferred)}</tr>
+                      </>
+                    )}
 
-                    {/* 7. ব্যবহারিক ফি */}
+                    {/* ব্যবহারিক ফি */}
                     <tr>
                       <td
                         colSpan={2}
@@ -573,7 +646,15 @@ export const FormFillupInvoiceModal: React.FC<FormFillupInvoiceModalProps> = ({
             Included: <strong className="text-slate-800">{invoice.includedStudentCount}</strong> candidate(s) ·{' '}
             Grand Total: <strong className="text-slate-900 font-mono">৳ {invoice.grandTotalTk.toLocaleString()}</strong>{' '}
             (Board <span className="font-mono font-semibold text-slate-700">৳{invoice.boardTotalTk.toLocaleString()}</span> + Institute{' '}
-            <span className="font-mono font-semibold text-slate-700">৳{invoice.instituteTotalTk.toLocaleString()}</span>)
+            <span className="font-mono font-semibold text-slate-700">৳{invoice.instituteTotalTk.toLocaleString()}</span>
+            {invoice.isEighthSemester && (
+              <>
+                {' '}
+                + Report Book <span className="font-mono font-semibold text-slate-700">৳{invoice.reportBookTotalTk.toLocaleString()}</span> + Center{' '}
+                <span className="font-mono font-semibold text-slate-700">৳{invoice.centerTotalTk.toLocaleString()}</span>
+              </>
+            )}
+            )
           </p>
 
           <div className="flex items-center gap-2 ml-auto">

@@ -246,3 +246,16 @@ test('firestore.rules validates project assignment options, bounded projectGroup
   );
   assert.match(rulesText, /\(!\('groupId' in data\) \|\| data\.groupId == null \|\| isValidId\(data\.groupId\)\)/);
 });
+
+test('firestore.rules validates optional ictFee, 8th semester notice fees, and includeIndustrialAttachment flag', () => {
+  assert.match(rulesText, /isOptNumRange\(data, 'ictFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'academicTranscriptFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'certificateFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'industrialAttachmentReportBookFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'industrialAttachmentBoardFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'industrialAttachmentInstituteFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'industrialAttachmentCenterInstituteFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptNumRange\(data, 'industrialAttachmentCenterPracticalFee', 0, 100000\)/);
+  assert.match(rulesText, /isOptBool\(data, 'includeIndustrialAttachment'\)/);
+});
+

@@ -37,6 +37,7 @@ const sampleConfig: FormFillupFeeConfig = {
   practicalFeePerSubject: 100,
   questionFee: 100,
   delayFee: 200,
+  ictFee: 0,
   updatedAt: '2026-11-15T00:00:00Z',
 };
 
@@ -534,5 +535,206 @@ test('deriveFormFillupInputFromSemesterResults honors Section 2 promoted_referre
   assert.equal(derivedPartial.resultSummaryNote, '5th GPA 2.28 · Ref: 26431(T), 26442(T), 26445(T)');
 });
 
+test('8th semester default fee config reproduces official BTEB Dec 2026 notice plus 50 Tk ICT fee (2250 Tk)', () => {
+  const cfg = createDefaultFeeConfig('8th', 'class-cst-8');
+  assert.equal(cfg.examFee, 700);
+  assert.equal(cfg.marksheetFeeRegular, 80);
+  assert.equal(cfg.ictFee, 50);
+  assert.equal(cfg.academicTranscriptFee, 200);
+  assert.equal(cfg.certificateFee, 120);
+  assert.equal(cfg.industrialAttachmentReportBookFee, 150);
+  assert.equal(cfg.industrialAttachmentBoardFee, 70);
+  assert.equal(cfg.industrialAttachmentInstituteFee, 380);
+  assert.equal(cfg.industrialAttachmentCenterInstituteFee, 200);
+  assert.equal(cfg.industrialAttachmentCenterPracticalFee, 300);
 
+  const b = calculateStudentFormFillupFee(cfg, {
+    resultStatus: 'regular',
+    referredSubjectsCount: 0,
+    referredSemestersCount: 0,
+    practicalSubjectsCount: 0,
+    applyDelayFee: false,
+  });
 
+  assert.equal(b.isEighthSemester, true);
+  assert.equal(b.examFeeAmount, 700);
+  assert.equal(b.marksheetRegularAmount, 80);
+  assert.equal(b.academicTranscriptFeeAmount, 200);
+  assert.equal(b.certificateFeeAmount, 120);
+  assert.equal(b.industrialAttachmentReportBookAmount, 150);
+  assert.equal(b.industrialAttachmentBoardAmount, 70);
+  assert.equal(b.industrialAttachmentInstituteAmount, 380);
+  assert.equal(b.industrialAttachmentTotalAmount, 600);
+  assert.equal(b.industrialAttachmentCenterInstituteAmount, 200);
+  assert.equal(b.industrialAttachmentCenterPracticalAmount, 300);
+  assert.equal(b.industrialAttachmentCenterTotalAmount, 500);
+  assert.equal(b.practicalFeeAmount, 0);
+  assert.equal(b.questionFeeAmount, 0);
+  assert.equal(b.ictFeeAmount, 50);
+  assert.equal(b.delayFeeAmount, 0);
+  assert.equal(b.boardShareTk, 1170); // 700 + 80 + 200 + 120 + 70
+  assert.equal(b.instituteShareTk, 630); // 380 + 200 + 50 ICT
+  assert.equal(b.reportBookShareTk, 150);
+  assert.equal(b.centerShareTk, 300);
+  assert.equal(b.totalAmountTk, 2250);
+  assert.equal(b.boardShareTk + b.instituteShareTk + b.reportBookShareTk + b.centerShareTk, b.totalAmountTk);
+});
+
+test('8th semester regular_with_referred and irregular referred_only match notice Section 4(ঢ) and 4(ণ)', () => {
+  const cfg = createDefaultFeeConfig('8th', 'class-cst-8');
+
+  // Regular + referred: 2 ref subj, 1 ref sem, 1 practical (1st-7th), delay applied
+  const regRef = calculateStudentFormFillupFee(cfg, {
+    resultStatus: 'regular_with_referred',
+    referredSubjectsCount: 2,
+    referredSemestersCount: 1,
+    practicalSubjectsCount: 1,
+    applyDelayFee: true,
+  });
+  assert.equal(regRef.examFeeAmount, 700);
+  assert.equal(regRef.referredExamFeeAmount, 250); // 2 * 125
+  assert.equal(regRef.marksheetRegularAmount, 80);
+  assert.equal(regRef.marksheetReferredAmount, 80);
+  assert.equal(regRef.academicTranscriptFeeAmount, 200);
+  assert.equal(regRef.certificateFeeAmount, 120);
+  assert.equal(regRef.industrialAttachmentTotalAmount, 600);
+  assert.equal(regRef.industrialAttachmentCenterTotalAmount, 500);
+  assert.equal(regRef.centerReferredAmount, 250);
+  assert.equal(regRef.practicalFeeAmount, 40);
+  assert.equal(regRef.questionFeeAmount, 50);
+  assert.equal(regRef.ictFeeAmount, 50);
+  assert.equal(regRef.delayFeeAmount, 300);
+  assert.equal(regRef.totalAmountTk, 3220);
+  assert.equal(
+    regRef.boardShareTk + regRef.instituteShareTk + regRef.reportBookShareTk + regRef.centerShareTk,
+    regRef.totalAmountTk
+  );
+
+  // Irregular referred_only WITHOUT Industrial Attachment (min exam 700, min ref center 600)
+  const irregNoIA = calculateStudentFormFillupFee(cfg, {
+    resultStatus: 'referred_only',
+    referredSubjectsCount: 2, // 2 * 125 = 250 -> minimum 700
+    referredSemestersCount: 1, // 1 * 250 = 250 -> minimum 600
+    practicalSubjectsCount: 1,
+    applyDelayFee: false,
+    includeIndustrialAttachment: false,
+  });
+  assert.equal(irregNoIA.examFeeAmount, 0);
+  assert.equal(irregNoIA.referredExamFeeAmount, 700);
+  assert.equal(irregNoIA.marksheetReferredAmount, 80);
+  assert.equal(irregNoIA.academicTranscriptFeeAmount, 0);
+  assert.equal(irregNoIA.certificateFeeAmount, 0);
+  assert.equal(irregNoIA.industrialAttachmentTotalAmount, 0);
+  assert.equal(irregNoIA.industrialAttachmentCenterTotalAmount, 0);
+  assert.equal(irregNoIA.centerReferredAmount, 600);
+  assert.equal(irregNoIA.practicalFeeAmount, 40);
+  assert.equal(irregNoIA.questionFeeAmount, 50);
+  assert.equal(irregNoIA.ictFeeAmount, 50);
+  assert.equal(irregNoIA.totalAmountTk, 1520);
+
+  // Irregular referred_only WITH Industrial Attachment (adds 600 + 500 = 1100)
+  const irregWithIA = calculateStudentFormFillupFee(cfg, {
+    resultStatus: 'referred_only',
+    referredSubjectsCount: 2,
+    referredSemestersCount: 1,
+    practicalSubjectsCount: 1,
+    applyDelayFee: false,
+    includeIndustrialAttachment: true,
+  });
+  assert.equal(irregWithIA.industrialAttachmentTotalAmount, 600);
+  assert.equal(irregWithIA.industrialAttachmentCenterTotalAmount, 500);
+  assert.equal(irregWithIA.totalAmountTk, 2620);
+});
+
+test('validateFeeConfig validates optional 8th semester fields and CSV export includes IA & ICT breakdown', () => {
+  const cfg = createDefaultFeeConfig('8th', 'class-cst-8');
+  assert.equal(validateFeeConfig(cfg).valid, true);
+  assert.equal(validateFeeConfig({ ...cfg, ictFee: -5 }).valid, false);
+  assert.equal(validateFeeConfig({ ...cfg, certificateFee: -10 }).valid, false);
+  assert.equal(validateFeeConfig({ ...cfg, industrialAttachmentBoardFee: -1 }).valid, false);
+
+  const cls8: ClassGroup = {
+    id: 'class-cst-8',
+    name: 'CST 8th Semester',
+    section: 'Shift-1',
+    department: 'CST',
+    semester: '8th',
+    academicYear: '2026',
+    roomNumber: '801',
+    technology: '85',
+  };
+  const students: Student[] = [
+    { id: 's8-1', rollNumber: '800101', name: 'Rafi Ahmed', email: 'r@s.com', gender: 'Male', classId: 'class-cst-8', status: 'active' },
+  ];
+  const records: FormFillupStudentRecord[] = [
+    {
+      id: 'ff-rec-class-cst-8-s8-1',
+      semester: '8th',
+      classId: 'class-cst-8',
+      studentId: 's8-1',
+      resultStatus: 'regular',
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      practicalSubjectsCount: 0,
+      applyDelayFee: false,
+      calculatedAmountTk: 2250,
+      paymentStatus: 'paid',
+      updatedAt: '2026-12-21T00:00:00Z',
+    },
+  ];
+  const csv = exportFormFillupToCSV({ classGroup: cls8, students, records, feeConfig: cfg });
+  assert.match(csv, /Transcript \(Board\) \(Tk\)/);
+  assert.match(csv, /Certificate \(Board\) \(Tk\)/);
+  assert.match(csv, /IA Report Book \(Tk\)/);
+  assert.match(csv, /IA Board \(Tk\)/);
+  assert.match(csv, /IA Institute \(Tk\)/);
+  assert.match(csv, /ICT \(Tk\)/);
+  assert.match(csv, /2250/);
+  assert.match(csv, /1170/);
+  assert.match(csv, /630/);
+  assert.match(csv, /150/);
+  assert.match(csv, /300/);
+
+  const summary = calculateFormFillupBatchTotals({ students, records, feeConfig: cfg });
+  assert.equal(summary.totalCollectibleTk, 2250);
+  assert.equal(summary.totalBoardShareTk, 1170);
+  assert.equal(summary.totalInstituteShareTk, 630);
+  assert.equal(summary.totalReportBookShareTk, 150);
+  assert.equal(summary.totalCenterShareTk, 300);
+});
+
+test('ICT fee defaults to 50 Tk across all semesters (1st–8th) and respects explicit 0 override', () => {
+  for (const sem of ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']) {
+    const cfg = createDefaultFeeConfig(sem, `cls-${sem}`);
+    assert.equal(cfg.ictFee, 50);
+    const b = calculateStudentFormFillupFee(cfg, {
+      resultStatus: 'regular',
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      practicalSubjectsCount: 0,
+      applyDelayFee: false,
+    });
+    assert.equal(b.ictFeeAmount, 50);
+
+    // Older saved config doc without ictFee field still resolves 50 Tk
+    const { ictFee: _omitted, ...legacyCfg } = cfg;
+    const legacyB = calculateStudentFormFillupFee(legacyCfg, {
+      resultStatus: 'referred_only',
+      referredSubjectsCount: 1,
+      referredSemestersCount: 1,
+      practicalSubjectsCount: 0,
+      applyDelayFee: false,
+    });
+    assert.equal(legacyB.ictFeeAmount, 50);
+
+    // Explicit 0 override is honored
+    const zeroB = calculateStudentFormFillupFee({ ...cfg, ictFee: 0 }, {
+      resultStatus: 'regular',
+      referredSubjectsCount: 0,
+      referredSemestersCount: 0,
+      practicalSubjectsCount: 0,
+      applyDelayFee: false,
+    });
+    assert.equal(zeroB.ictFeeAmount, 0);
+  }
+});
